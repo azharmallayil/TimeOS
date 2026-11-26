@@ -10,8 +10,8 @@
   "packageManager": "pnpm@9.15.4",
   "scripts": {
     "build": "pnpm -r run build",
-    "build:api": "NODE_ENV=development pnpm install --prod=false --frozen-lockfile && pnpm --filter @timeos/shared build && pnpm --filter @timeos/validation build && pnpm --filter @timeos/database build && pnpm --filter @timeos/device-adapters build && pnpm --filter @timeos/attendance-engine build && pnpm --filter @timeos/api build",
-    "build:web": "NODE_ENV=development pnpm install --prod=false --frozen-lockfile && pnpm --filter @timeos/shared build && pnpm --filter @timeos/validation build && pnpm --filter @timeos/database build && pnpm --filter @timeos/ui build && pnpm --filter @timeos/web build",
+    "build:api": "CI=true NODE_ENV=development pnpm install --prod=false --frozen-lockfile && pnpm --filter @timeos/shared build && pnpm --filter @timeos/validation build && pnpm --filter @timeos/database build && pnpm --filter @timeos/device-adapters build && pnpm --filter @timeos/attendance-engine build && pnpm --filter @timeos/api build",
+    "build:web": "CI=true NODE_ENV=development pnpm install --prod=false --frozen-lockfile && pnpm --filter @timeos/shared build && pnpm --filter @timeos/validation build && pnpm --filter @timeos/database build && pnpm --filter @timeos/ui build && pnpm --filter @timeos/web build",
     "dev": "pnpm -r --parallel run dev",
     "dev:web": "pnpm --filter @timeos/web dev",
     "dev:api": "pnpm --filter @timeos/api dev",
