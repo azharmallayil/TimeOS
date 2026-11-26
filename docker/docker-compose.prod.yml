@@ -1,0 +1,164 @@
+# Production Docker Compose stack for TimeOS
+# Usage:
+#   1. Copy docker/.env.prod.example -> docker/.env.prod and set strong production secrets.
+#   2. Place TLS certificates in docker/certs/fullchain.pem & docker/certs/privkey.pem.
+#   3. Full stack (Hostinger VPS or unified Docker host):
+#        docker compose -f docker/docker-compose.prod.yml --env-file docker/.env.prod up -d --build
+#   4. AWS EC2 ADMS/Worker-only profile (when Web/API run separately on Hostinger):
+#        docker compose -f docker/docker-compose.prod.yml --env-file docker/.env.prod up -d --build nginx adms-gateway worker redis
+
+x-json-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: '10m'
+    max-file: '5'
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: timeos-prod-redis
+    command:
+      - redis-server
+      - --appendonly
+      - 'yes'
+      - --requirepass
+      - ${REDIS_PASSWORD:?REDIS_PASSWORD must be set in docker/.env.prod}
+    volumes:
+      - timeos_redis_data:/data
+    networks:
+      - timeos_internal
+    healthcheck:
+      test: ['CMD-SHELL', 'REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli ping | grep -q PONG']
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
+    restart: unless-stopped
+    logging: *default-logging
+
+  api:
+    build:
+      context: ..
+      dockerfile: docker/api.Dockerfile
+    image: timeos-api:${TIMEOS_IMAGE_TAG:-1.0.0}
+    container_name: timeos-prod-api
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      HOST: 0.0.0.0
+      CORS_ORIGIN: ${CORS_ORIGIN:?CORS_ORIGIN must be set}
+      SUPABASE_URL: ${SUPABASE_URL:?SUPABASE_URL must be set}
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:?SUPABASE_ANON_KEY must be set}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:?SUPABASE_SERVICE_ROLE_KEY must be set}
+      SUPABASE_JWT_SECRET: ${SUPABASE_JWT_SECRET:-}
+      DEVICE_CREDENTIAL_ENCRYPTION_KEY: ${DEVICE_CREDENTIAL_ENCRYPTION_KEY:?DEVICE_CREDENTIAL_ENCRYPTION_KEY must be set}
+      ADMS_GATEWAY_URL: ${ADMS_GATEWAY_URL:?ADMS_GATEWAY_URL must be set}
+      ADMS_GATEWAY_INTERNAL_SECRET: ${ADMS_GATEWAY_INTERNAL_SECRET:?ADMS_GATEWAY_INTERNAL_SECRET must be set}
+      API_RATE_LIMIT_MAX_PER_MINUTE: ${API_RATE_LIMIT_MAX_PER_MINUTE:-240}
+      API_RATE_LIMIT_WINDOW_MS: ${API_RATE_LIMIT_WINDOW_MS:-60000}
+      ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
+      AI_DEFAULT_PROVIDER: ${AI_DEFAULT_PROVIDER:-deterministic_fallback}
+      AI_OLLAMA_BASE_URL: ${AI_OLLAMA_BASE_URL:-}
+      AI_DEFAULT_MODEL: ${AI_DEFAULT_MODEL:-llama3.2:3b}
+    networks:
+      - timeos_internal
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:4000/api/v1/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    restart: unless-stopped
+    logging: *default-logging
+
+  adms-gateway:
+    build:
+      context: ..
+      dockerfile: docker/adms-gateway.Dockerfile
+    image: timeos-adms-gateway:${TIMEOS_IMAGE_TAG:-1.0.0}
+    container_name: timeos-prod-adms-gateway
+    environment:
+      NODE_ENV: production
+      PORT: 4100
+      HOST: 0.0.0.0
+      SUPABASE_URL: ${SUPABASE_URL:?SUPABASE_URL must be set}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:?SUPABASE_SERVICE_ROLE_KEY must be set}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379
+      DEVICE_CREDENTIAL_ENCRYPTION_KEY: ${DEVICE_CREDENTIAL_ENCRYPTION_KEY:?DEVICE_CREDENTIAL_ENCRYPTION_KEY must be set}
+      ADMS_GATEWAY_INTERNAL_SECRET: ${ADMS_GATEWAY_INTERNAL_SECRET:?ADMS_GATEWAY_INTERNAL_SECRET must be set}
+      HEARTBEAT_SWEEP_INTERVAL_MS: ${HEARTBEAT_SWEEP_INTERVAL_MS:-60000}
+    networks:
+      - timeos_internal
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'node', '-e', "fetch('http://127.0.0.1:4100/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+    restart: unless-stopped
+    logging: *default-logging
+
+  worker:
+    build:
+      context: ..
+      dockerfile: docker/worker.Dockerfile
+    image: timeos-worker:${TIMEOS_IMAGE_TAG:-1.0.0}
+    container_name: timeos-prod-worker
+    environment:
+      NODE_ENV: production
+      SUPABASE_URL: ${SUPABASE_URL:?SUPABASE_URL must be set}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:?SUPABASE_SERVICE_ROLE_KEY must be set}
+      REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD must be set}@redis:6379
+      ATTENDANCE_QUEUE_NAME: ${ATTENDANCE_QUEUE_NAME:-attendance-processing}
+      RAW_SWEEP_INTERVAL_MS: ${RAW_SWEEP_INTERVAL_MS:-10000}
+    networks:
+      - timeos_internal
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'node', '-e', "const fs=require('node:fs'); process.exit(fs.existsSync('dist/main.js')?0:1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    restart: unless-stopped
+    logging: *default-logging
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: timeos-prod-nginx
+    ports:
+      - '${NGINX_HTTP_PORT:-80}:80'
+      - '${NGINX_HTTPS_PORT:-443}:443'
+    volumes:
+      - ./nginx/adms-gateway.prod.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+    networks:
+      - timeos_internal
+    depends_on:
+      api:
+        condition: service_healthy
+      adms-gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q -O /dev/null http://127.0.0.1/nginx-health']
+      interval: 20s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+    logging: *default-logging
+
+networks:
+  timeos_internal:
+    driver: bridge
+
+volumes:
+  timeos_redis_data:

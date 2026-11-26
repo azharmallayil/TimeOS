@@ -1,0 +1,31 @@
+{
+  "name": "@timeos/adms-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "ts-node --transpile-only src/main.ts",
+    "build": "tsc",
+    "start": "node dist/main.js",
+    "lint": "eslint \"src/**/*.ts\" --max-warnings 0",
+    "typecheck": "tsc --noEmit",
+    "test": "jest",
+    "test:unit": "jest",
+    "clean": "rm -rf dist node_modules .tsbuildinfo"
+  },
+  "dependencies": {
+    "@timeos/database": "workspace:*",
+    "@timeos/device-adapters": "workspace:*",
+    "@timeos/shared": "workspace:*",
+    "@timeos/validation": "workspace:*",
+    "zod": "^3.24.1"
+  },
+  "devDependencies": {
+    "@types/jest": "^29.5.14",
+    "@types/node": "^22.10.5",
+    "eslint": "^9.18.0",
+    "jest": "^29.7.0",
+    "ts-jest": "^29.2.5",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.7.3"
+  }
+}

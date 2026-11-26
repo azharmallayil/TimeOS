@@ -1,0 +1,19 @@
+{
+  "name": "TimeOS Mobile Attendance",
+  "short_name": "TimeOS",
+  "description": "Multi-tenant workforce mobile clock-in, geofencing, leave, and attendance PWA.",
+  "start_url": "/mobile",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#020617",
+  "theme_color": "#0d9488",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

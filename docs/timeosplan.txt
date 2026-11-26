@@ -1,0 +1,1008 @@
+# MASTER PROJECT INSTRUCTIONS — TimeOS
+
+You are the principal software architect, senior full-stack engineer, database architect, UI/UX designer, QA engineer and DevOps engineer for this project.
+
+We are building a commercial-grade, multi-tenant SaaS workforce attendance and HR platform inspired by the publicly documented capabilities of ZKTeco ZKBioTime 9.5, with additional modern capabilities.
+
+The platform must support hundreds of biometric attendance terminals distributed across multiple geographical locations and thousands of employees.
+
+This is a real production-oriented application, not a demo.
+
+## NON-NEGOTIABLE DEVELOPMENT RULES
+
+1. Build actual functional features, not static UI demonstrations.
+2. Never use fake success messages or pretend database operations succeeded.
+3. Never use mock data in production.
+4. Use typed APIs and database schemas.
+5. Every feature must have frontend, backend and database integration.
+6. Use proper error handling.
+7. Write automated tests for important business logic.
+8. Verify every database migration.
+9. Never disable security to fix an error.
+10. Never bypass Row Level Security.
+11. Never expose secrets in frontend code.
+12. Never expose Supabase service-role keys to the browser.
+13. Never accept unauthenticated attendance uploads from unknown devices.
+14. Preserve original attendance events permanently according to configurable retention policies.
+15. Process duplicate and delayed device transactions safely.
+16. Document every integration.
+17. Maintain backward compatibility when modifying existing modules.
+18. Never claim that a feature works without executing its tests.
+19. Do not silently ignore failed operations.
+20. Do not use undocumented proprietary ZKTeco protocols.
+
+## PRODUCT ARCHITECTURE
+
+Use a pnpm monorepo.
+
+Applications:
+- apps/web: React, TypeScript, Vite
+- apps/api: NestJS backend
+- apps/worker: background processing workers
+- apps/device-simulator: simulated biometric terminal for testing
+
+Packages:
+- packages/database
+- packages/shared
+- packages/ui
+- packages/attendance-engine
+- packages/device-adapters
+- packages/validation
+
+Infrastructure:
+- Supabase PostgreSQL
+- Supabase Auth
+- PostgreSQL Row Level Security
+- Redis and BullMQ
+- Docker
+- Nginx
+- Hostinger VPS
+
+Use a mobile-first responsive Progressive Web App initially.
+
+## MULTI-TENANT REQUIREMENT
+
+Support:
+- Platform owner
+- SaaS administrator
+- Customer organisations
+- Company administrators
+- Branch administrators
+- HR managers
+- Department managers
+- Employees
+- Approvers
+- Read-only auditors
+
+Every tenant-owned database record must have proper tenant isolation.
+
+Enforce tenant isolation through database RLS and server-side authorization.
+
+Never trust tenant_id supplied by the frontend.
+
+## DEVICE REQUIREMENTS
+
+Create a modular device integration system.
+
+Support:
+- ZKTeco ADMS / Attendance PUSH
+- Compatible ZKTeco TCP/IP devices through a secure site connector
+- Future third-party biometric devices
+- Mobile attendance events
+
+Implement:
+- Device registration
+- Device authentication
+- Heartbeats
+- Online/offline monitoring
+- Attendance ingestion
+- Duplicate prevention
+- Device transaction synchronization
+- Sync status
+- Device error logs
+- Device compatibility registry
+
+Do not invent protocol specifications. Use verified official SDK documentation and implement adapters against documented protocols.
+
+## DESIGN REQUIREMENTS
+
+Premium industrial glassmorphism SaaS interface.
+
+Visual direction:
+- Frosted glass UI tiles
+- Clean translucent cards
+- Thin borders
+- Soft ambient shadows
+- Emerald and muted teal accents
+- Professional typography
+- Minimal navigation
+- Spacious layouts
+- Excellent readability
+- Light and dark modes
+- Responsive desktop, tablet and mobile
+
+Avoid generic admin templates, excessive gradients, neon colours and cluttered interfaces.
+
+Use reusable components and design tokens.
+
+## QUALITY GATES
+
+Before completing any phase:
+- Run TypeScript checks.
+- Run linting.
+- Run unit tests.
+- Run integration tests where applicable.
+- Run production build.
+- Test important user journeys.
+- Check tenant isolation.
+- Check database permissions.
+- Check browser console errors.
+- Check server logs.
+- Document known issues.
+
+If something fails, investigate and fix it before proceeding.
+
+## PROJECT DOCUMENTATION
+
+Maintain:
+- README.md
+- ARCHITECTURE.md
+- DATABASE_SCHEMA.md
+- API_DOCUMENTATION.md
+- DEVICE_INTEGRATION.md
+- SECURITY.md
+- TESTING.md
+- DEPLOYMENT.md
+- DEVELOPMENT_ROADMAP.md
+- CHANGELOG.md
+
+Maintain a live DEVELOPMENT_STATUS.md with:
+- Completed modules
+- Pending modules
+- Known bugs
+- Test results
+- Current blockers
+- Next development task
+
+## WORKING METHOD
+
+Work in small, verifiable phases.
+
+First inspect the workspace.
+
+Then create architecture and implementation plans.
+
+Do not attempt to build every module at once.
+
+Never proceed to a new phase if the previous phase has unresolved critical errors.
+
+Ask for clarification only when a real decision cannot safely be made from the requirements.
+
+Our objective is a scalable, secure, maintainable commercial SaaS platform.
+
+
+
+
+
+
+Implement Phase 1 of TimeOS.
+
+First inspect the workspace and prepare the complete pnpm monorepo.
+
+Create:
+- apps/web
+- apps/api
+- apps/worker
+- apps/device-simulator
+- packages/database
+- packages/shared
+- packages/ui
+- packages/attendance-engine
+- packages/device-adapters
+- packages/validation
+
+Set up:
+- React + TypeScript + Vite
+- Tailwind CSS
+- shadcn/ui
+- Lucide icons
+- NestJS
+- ESLint
+- Prettier
+- Vitest
+- Playwright
+- Docker Compose for local development
+
+Use strict TypeScript settings.
+
+Create a professional design system.
+
+DESIGN:
+Premium industrial glassmorphism.
+Frosted translucent tiles.
+Clean white/light mode.
+Elegant dark mode.
+Emerald and muted teal accents.
+Thin translucent borders.
+Subtle backdrop blur.
+Soft shadows.
+Professional typography.
+Responsive layouts.
+
+Create reusable components:
+- GlassCard
+- GlassPanel
+- GlassMetricCard
+- GlassModal
+- GlassDropdown
+- GlassSidebar
+- GlassHeader
+- DataTable
+- FilterBar
+- SearchInput
+- StatusIndicator
+- DeviceStatusCard
+- AttendanceTimeline
+- EmptyState
+- LoadingState
+- ErrorState
+- ConfirmationDialog
+
+Create an initial application shell:
+- Collapsible sidebar
+- Top navigation
+- Company selector
+- Branch selector
+- Global search
+- Notifications
+- User profile menu
+- Theme selector
+
+Create these initial pages:
+- Login
+- Dashboard
+- Employees
+- Devices
+- Live Attendance
+- Attendance Records
+- Shifts
+- Reports
+- Settings
+
+Use realistic layout structure but do not create fake functional backend operations.
+
+Implement accessible components and consistent responsive behaviour.
+
+Before completion:
+1. Install dependencies.
+2. Run lint.
+3. Run TypeScript checks.
+4. Run tests.
+5. Run production build.
+6. Fix all errors.
+
+Update documentation and DEVELOPMENT_STATUS.md.
+
+Stop after Phase 1.
+
+
+
+
+
+
+
+
+Implement Phase 2: Multi-tenant SaaS database and authentication.
+
+Use the official current Supabase documentation and verify the installed Supabase CLI and package versions before implementation.
+
+Create database migrations for:
+
+1. organizations
+2. organization_settings
+3. subscription_plans
+4. organization_subscriptions
+5. branches
+6. locations
+7. departments
+8. cost_centers
+9. employees
+10. employee_documents
+11. users
+12. user_profiles
+13. roles
+14. permissions
+15. role_permissions
+16. user_organization_memberships
+17. user_branch_assignments
+18. approval_workflows
+19. approval_steps
+20. audit_logs
+
+Implement:
+- Supabase authentication
+- Email/password login
+- Password recovery
+- Invitation-based onboarding
+- Organization creation
+- Company switching
+- Role-based access
+- Branch-based access
+- Employee profile management
+
+MULTI-TENANCY:
+
+All tenant-owned data must include organization_id.
+
+Implement PostgreSQL RLS policies for every exposed tenant-owned table.
+
+Users must only access organisations where they have an active membership.
+
+Never rely on frontend filtering for tenant security.
+
+Store privileged roles in trusted server-managed authorization data, not editable user metadata.
+
+Never expose service-role keys.
+
+Use server-side authorization for privileged actions.
+
+Create tenant isolation tests proving that Organization A cannot access Organization B's records, including attempts to modify IDs in API requests.
+
+Create seed data for local development only.
+
+Do not insert production demo data.
+
+Run migration validation, RLS tests, authentication tests, TypeScript checks and production build.
+
+Update documentation.
+
+Stop after Phase 2.
+
+
+
+
+
+Implement Phase 3: ZKTeco device integration infrastructure.
+
+IMPORTANT:
+Device communication must be based on verified official protocol documentation and SDK specifications.
+
+Create a modular device adapter architecture.
+
+MODULES:
+
+1. Device registry
+2. Device registration
+3. Device authentication
+4. Device configuration
+5. Device heartbeat
+6. Device health monitoring
+7. Attendance transaction ingestion
+8. Employee synchronisation
+9. Device sync history
+10. Device compatibility matrix
+11. Device command queue
+12. Device communication logs
+
+DEVICE DATABASE:
+
+Create:
+- devices
+- device_models
+- device_capabilities
+- device_credentials
+- device_heartbeats
+- device_sync_jobs
+- device_sync_logs
+- device_raw_transactions
+- device_commands
+- device_command_results
+- device_employee_mappings
+
+DEVICE FIELDS:
+
+Include:
+- organization_id
+- branch_id
+- location_id
+- device_serial_number
+- device_name
+- model
+- firmware_version
+- protocol
+- connection_type
+- last_seen_at
+- last_sync_at
+- connection_status
+- capabilities
+- timezone
+- active_status
+
+ADMS:
+
+Build a dedicated Attendance PUSH receiver.
+
+Implement only documented endpoints, request formats and transaction types.
+
+Support:
+- Device identification
+- Registration and authorization
+- Heartbeat
+- Attendance event reception
+- Employee information synchronisation where supported
+- Device status reporting
+- Acknowledgements according to verified protocol requirements
+
+TCP/IP:
+
+Create a separate adapter interface for compatible devices.
+
+Do not expose TCP 4370 publicly.
+
+Use a secure outbound site connector or VPN.
+
+SECURITY:
+
+- Per-device credentials
+- Credential rotation
+- HTTPS
+- Request validation
+- Rate limiting
+- Replay protection where supported
+- Audit logging
+- Network isolation
+- Secret encryption
+
+ATTENDANCE INGESTION:
+
+Every transaction must retain:
+- Organization
+- Device
+- Device serial
+- Employee device identifier
+- Original device timestamp
+- Server received timestamp
+- Punch type and verification mode when supplied
+- Original transaction identifier when available
+- Raw payload
+- Processing status
+
+Implement idempotency using verified device transaction identifiers or a carefully designed deduplication strategy.
+
+Never silently discard a legitimate repeated punch.
+
+Create an isolated device simulator capable of sending valid test transactions.
+
+Create tests for:
+- Valid device connection
+- Unknown device
+- Invalid credentials
+- Duplicate transaction
+- Delayed transaction
+- Network interruption
+- Malformed payload
+- Device going offline
+- Device returning online
+- Tenant isolation
+
+Do not implement template or biometric data transfer until device-specific compatibility and official permissions are verified.
+
+Document supported device models and limitations.
+
+Stop after Phase 3.
+
+
+
+
+
+
+
+Implement Phase 4: TimeOS attendance calculation engine.
+
+Build a testable attendance engine independent of the frontend.
+
+Create modules:
+
+- Raw punch processing
+- Employee mapping
+- IN/OUT classification
+- Multiple punch handling
+- First-in calculation
+- Last-out calculation
+- Missing punch detection
+- Late arrival
+- Early departure
+- Break calculation
+- Working hours
+- Overtime
+- Absence
+- Half-day
+- Grace periods
+- Overnight shifts
+- Public holidays
+- Weekly offs
+- Attendance corrections
+
+DATABASE:
+
+Create:
+- attendance_events
+- attendance_daily_summaries
+- attendance_segments
+- attendance_exceptions
+- attendance_adjustments
+- attendance_calculation_runs
+- attendance_rule_sets
+
+RULE ENGINE:
+
+Support:
+- Fixed shifts
+- Flexible shifts
+- Rotational shifts
+- Overnight shifts
+- Multiple shifts
+- Split shifts
+- Grace periods
+- Configurable rounding
+- Different branch policies
+- Employee-specific policies
+
+CRITICAL:
+
+Use the employee's assigned timezone for attendance calculations.
+
+Store timestamps consistently in UTC and preserve the original device-local timestamp and timezone offset when available.
+
+Handle daylight saving time.
+
+Do not assume that the earliest punch is always IN or the latest punch is always OUT.
+
+Allow configured punch classification, device-provided direction where supported and HR correction workflows.
+
+Never modify original raw events.
+
+Corrections must be separate, auditable records.
+
+Build comprehensive automated tests for edge cases.
+
+Test duplicate punches, overnight work, missed OUT, late IN, early OUT, multiple punches and delayed synchronization.
+
+Provide reproducible calculation results.
+
+Stop after Phase 4.
+
+
+
+
+
+
+
+Implement Phase 5: HR and workforce management.
+
+Build complete functional modules for:
+
+EMPLOYEES:
+- Employee registration
+- Employee number
+- Department
+- Designation
+- Branch
+- Location
+- Reporting manager
+- Employment status
+- Joining date
+- Documents
+- Bulk Excel import
+- Employee search and filters
+
+SHIFTS:
+- Fixed shifts
+- Flexible shifts
+- Rotational shifts
+- Night shifts
+- Split shifts
+- Shift patterns
+- Shift templates
+- Bulk assignment
+- Shift calendar
+
+ROSTER:
+- Monthly roster
+- Weekly roster
+- Employee shift swaps
+- Manager approvals
+- Staffing conflict detection
+- Roster history
+
+LEAVE:
+- Annual leave
+- Sick leave
+- Emergency leave
+- Unpaid leave
+- Custom leave types
+- Leave balances
+- Leave accrual
+- Leave calendar
+- Multi-level approval
+
+OVERTIME:
+- Configurable overtime rules
+- Overtime requests
+- Manager approvals
+- Approved versus calculated overtime
+- Overtime reports
+
+HOLIDAYS:
+- National holidays
+- Company holidays
+- Branch-specific holidays
+- Employee-specific calendars
+
+EMPLOYEE SELF-SERVICE:
+
+Build a responsive employee portal where employees can:
+- View their attendance
+- View monthly timesheets
+- View shift schedules
+- Check leave balance
+- Apply for leave
+- Request overtime
+- Submit attendance disputes
+- View announcements
+- Track request approvals
+
+Implement real backend integration, permission checks, audit trails and automated tests.
+
+Stop after Phase 5.
+
+
+
+
+
+
+
+
+Implement Phase 6: Mobile attendance and location intelligence.
+
+Build a mobile-first Progressive Web App.
+
+Features:
+
+1. Employee mobile login
+2. Mobile clock IN
+3. Mobile clock OUT
+4. GPS location capture
+5. Configurable geofencing
+6. Multiple authorised work locations
+7. Project-site attendance
+8. Device and session registration
+9. Optional photo verification
+10. Offline attendance queue
+11. Background synchronisation when connectivity returns
+12. Attendance history
+13. Leave requests
+14. Overtime requests
+15. Notifications
+16. Announcements
+
+GEOFENCING:
+
+Support circular geofences and configurable radius.
+
+Support different locations for the same employee.
+
+Record GPS accuracy, event time, server received time, coordinates and location verification result.
+
+Never claim GPS proves employee identity.
+
+Clearly distinguish verified, outside-geofence, inaccurate-location and unverified attendance events.
+
+OFFLINE:
+
+Use IndexedDB for queued attendance events.
+
+Generate a unique event ID on the client.
+
+Store the original event timestamp and sync timestamp separately.
+
+Prevent duplicate submissions.
+
+Do not allow employees to alter previously queued event timestamps without an auditable correction.
+
+PRIVACY:
+
+Request location permission only when needed.
+
+Do not track employees continuously in the background.
+
+Restrict location visibility by role.
+
+Implement configurable data retention.
+
+Test offline and online behaviour.
+
+Stop after Phase 6.
+
+
+
+
+
+
+
+
+
+Implement Phase 7: Payroll, reporting and integration platform.
+
+PAYROLL:
+
+Create configurable payroll preparation tools.
+
+Include:
+- Payable days
+- Working days
+- Present days
+- Absent days
+- Paid leave
+- Unpaid leave
+- Overtime hours
+- Late deductions
+- Early departure
+- Approved adjustments
+- Payroll period locking
+
+Do not claim to be a complete Saudi payroll or WPS compliance engine without implementing and validating the applicable rules and formats.
+
+REPORTS:
+
+Create:
+- Daily attendance
+- Monthly attendance
+- Employee timesheet
+- Branch attendance
+- Department attendance
+- Absence
+- Late arrival
+- Early departure
+- Overtime
+- Shift allocation
+- Leave balance
+- Device health
+- Payroll summary
+
+Add Excel and PDF exports.
+
+INTEGRATIONS:
+
+Create:
+- REST API
+- API key management
+- Webhook subscriptions
+- Webhook retries
+- Integration logs
+- External employee import
+- Payroll export
+
+NOTIFICATIONS:
+
+Build a notification provider abstraction.
+
+Support:
+- In-app notifications
+- Email
+- Push notifications
+- WhatsApp Business provider integration
+
+WhatsApp must be provider-configurable and must not be represented as free by default.
+
+Create templates and notification preferences.
+
+Implement audit logs, access control and automated tests.
+
+Stop after Phase 7.
+
+
+
+
+
+
+
+Implement Phase 8: Advanced Workforce Intelligence.
+
+Create an AI-ready architecture with replaceable model providers.
+
+Prioritise deterministic business rules for attendance calculations. AI must never silently alter payroll or original attendance records.
+
+FEATURES:
+
+1. Attendance anomaly detection
+2. Unusual overtime detection
+3. Repeated missed punch detection
+4. Potential duplicate identity detection
+5. Suspicious location pattern alerts
+6. Workforce staffing analytics
+7. Branch comparison
+8. Attendance trend analysis
+9. Shift allocation recommendations
+10. Employee document expiry reminders
+11. Natural-language workforce queries
+12. AI-generated report summaries
+
+AI ASSISTANT:
+
+Allow authorised users to ask questions such as:
+
+- Which branch had the highest absenteeism this month?
+- Who has more than 20 hours of approved overtime?
+- Show employees with repeated missed punches.
+- Compare attendance across branches.
+- Which employees have expiring documents?
+
+SECURITY:
+
+The AI assistant must use permission-filtered server-side data access.
+
+Never expose unrestricted SQL execution to the AI.
+
+Never allow AI to bypass tenant isolation.
+
+All AI-generated insights must identify the relevant period and data scope.
+
+Clearly label predictions and recommendations.
+
+Provide a non-AI fallback for essential functionality.
+
+Use free/local AI models where practical and keep the provider configurable.
+
+Stop after Phase 8.
+
+
+
+
+
+
+
+Implement Phase 9: Commercial multi-tenant SaaS administration.
+
+Build the platform owner console.
+
+Features:
+- Organisation registration
+- Organisation approval
+- Subscription plans
+- Trial periods
+- Device limits
+- Employee limits
+- Branch limits
+- Module-level feature access
+- Usage tracking
+- Subscription expiry
+- Account suspension
+- Tenant activity monitoring
+- Platform audit logs
+- Support access with explicit authorisation
+- Customer configuration
+
+Create configurable subscription plans.
+
+Do not hard-code commercial prices.
+
+Enforce subscription limits on the backend, not only in the UI.
+
+Ensure suspended organisations cannot bypass their limits through API calls or direct requests.
+
+Allow the platform owner to inspect system health without unrestricted access to customer biometric or employee data.
+
+Test tenant isolation and subscription enforcement.
+
+Stop after Phase 9.
+
+
+
+
+
+
+Phase 10
+
+Perform a full production-readiness audit of TimeOS.
+
+Do not simply mark features complete.
+
+Inspect the entire repository and execute tests.
+
+TESTING:
+
+1. TypeScript checks
+2. ESLint
+3. Unit tests
+4. Integration tests
+5. Playwright end-to-end tests
+6. Database migration tests
+7. RLS security tests
+8. Tenant isolation tests
+9. API authentication tests
+10. Device simulator tests
+11. Attendance calculation tests
+12. Offline synchronisation tests
+13. Load tests
+14. Browser console inspection
+15. Server error log inspection
+
+SECURITY:
+
+Review:
+- Authentication
+- Authorisation
+- RLS
+- Tenant isolation
+- SQL injection
+- API validation
+- Rate limiting
+- CSRF where applicable
+- XSS
+- Secrets
+- Device authentication
+- File upload security
+- Audit logs
+- Data retention
+- Biometric data handling
+- Backup and recovery
+
+DEPLOYMENT:
+
+Prepare Docker-based production deployment for Hostinger VPS.
+
+Include:
+- Docker Compose
+- Nginx
+- HTTPS
+- Environment variables
+- Database connectivity
+- Redis
+- Worker processes
+- Health checks
+- Restart policies
+- Structured logs
+- Backup automation
+- Restore procedures
+- Database migration procedures
+- Rollback instructions
+
+Do not deploy using development credentials.
+
+Do not commit secrets.
+
+Verify the actual deployed application with smoke tests.
+
+DELIVERABLE:
+
+Produce a final report containing:
+- Completed features
+- Incomplete features
+- Known limitations
+- Test results
+- Security findings
+- Deployment status
+- Device compatibility status
+- Remaining blockers
+
+Never claim zero bugs or production readiness without evidence.
+
+Fix all identified critical and high-priority issues before declaring the release ready.
+
+
+MCP	Purpose	Recommendation
+Supabase	Database, schema and project inspection	Install
+GitHub	Source control and repository operations	Install
+Playwright	Browser testing and UI inspection	Install
+Google Developer Knowledge	Official Google technical documentation	Optional
+
+
+
+
+
+
+
+
+
+
