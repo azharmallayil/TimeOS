@@ -41,7 +41,7 @@ case "${MODE}" in
       echo "ERROR: supabase CLI is not installed on PATH." >&2
       exit 1
     fi
-    (cd "${ROOT_DIR}/packages/database" && supabase db push)
+    supabase db push --workdir "${ROOT_DIR}/packages/database" --remote
     ;;
   --apply-psql)
     if [[ -z "${SUPABASE_DB_URL:-}" ]]; then
