@@ -100,25 +100,50 @@ const TOKENS: Record<string, FakeTokenRecord> = {
   },
 };
 
-function createFakeUserClient(record: FakeTokenRecord, capturedInserts: unknown[]): TypedSupabaseClient {
+interface FakePlatformStore {
+  docsById: Map<string, Record<string, unknown>>;
+  docBytesByPath: Map<string, Buffer>;
+}
+
+function createFakeUserClient(
+  record: FakeTokenRecord,
+  capturedInserts: unknown[],
+  store: FakePlatformStore,
+): TypedSupabaseClient {
   const queryResult = (data: unknown, count?: number) => ({
     data,
     error: null,
     count: count ?? (Array.isArray(data) ? data.length : 1),
   });
 
+  const { docsById, docBytesByPath } = store;
+
   const makeChain = (table: string) => {
     const filters: Record<string, unknown> = {};
     let mode: 'select' | 'insert' | 'update' = 'select';
     let payload: unknown = null;
 
-    const resolveData = () => {
+    const resolveData = (singleRow = false) => {
       if (mode === 'insert') {
         capturedInserts.push({ table, payload });
         if (table === 'audit_logs') {
           return queryResult([{ id: 'log-1' }]);
         }
         const row = payload as Record<string, unknown>;
+        if (table === 'platform_client_documents' || table === 'employee_documents') {
+          const docId =
+            table === 'employee_documents'
+              ? 'eeeeeeee-1111-4111-8111-111111111111'
+              : 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+          const savedDoc = {
+            id: docId,
+            ...row,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          };
+          docsById.set(docId, savedDoc);
+          return queryResult(savedDoc);
+        }
         return queryResult({
           id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
           organization_id: row.organization_id ?? ORG_A_ID,
@@ -146,15 +171,29 @@ function createFakeUserClient(record: FakeTokenRecord, capturedInserts: unknown[
       }
 
       if (table === 'users') {
-        return queryResult({
-          id: record.userId,
-          email: record.email,
-          is_active: true,
-          is_platform_admin: Boolean(record.isPlatformAdmin),
-        });
+        if (filters.id) {
+          return queryResult({
+            id: record.userId,
+            email: record.email,
+            is_active: true,
+            is_platform_admin: Boolean(record.isPlatformAdmin),
+          });
+        }
+        if (filters.email) {
+          return queryResult(null);
+        }
+        return queryResult([
+          {
+            id: record.userId,
+            email: record.email,
+            is_active: true,
+            is_platform_admin: Boolean(record.isPlatformAdmin),
+            created_at: new Date().toISOString(),
+          },
+        ]);
       }
       if (table === 'user_profiles') {
-        return queryResult({
+        const profileRow = {
           id: record.userId,
           first_name: 'Test',
           last_name: 'Member',
@@ -164,7 +203,8 @@ function createFakeUserClient(record: FakeTokenRecord, capturedInserts: unknown[
           preferred_locale: 'en',
           preferred_timezone: 'UTC',
           default_organization_id: ORG_A_ID,
-        });
+        };
+        return queryResult(filters.id ? profileRow : [profileRow]);
       }
       if (table === 'user_organization_memberships') {
         return queryResult([
@@ -202,6 +242,9 @@ function createFakeUserClient(record: FakeTokenRecord, capturedInserts: unknown[
         );
       }
       if (table === 'organizations') {
+        if (filters.slug) {
+          return queryResult(filters.slug === 'org-alpha' ? { id: ORG_A_ID } : null);
+        }
         const orgRow = {
           id: ORG_A_ID,
           name: 'Org Alpha',
@@ -218,6 +261,18 @@ function createFakeUserClient(record: FakeTokenRecord, capturedInserts: unknown[
           updated_at: new Date().toISOString(),
         };
         return queryResult(filters.id ? orgRow : [orgRow]);
+      }
+      if (table === 'roles') {
+        return queryResult({ id: '88888888-8888-4888-8888-888888888888', code: 'company_admin', name: 'Company Administrator' });
+      }
+      if (table === 'platform_client_documents') {
+        if (filters.id) {
+          return queryResult(docsById.get(String(filters.id)) ?? null);
+        }
+        if (filters.document_type) {
+          return queryResult(null);
+        }
+        return queryResult(Array.from(docsById.values()));
       }
       if (table === 'organization_settings') {
         return queryResult({
@@ -285,7 +340,39 @@ function createFakeUserClient(record: FakeTokenRecord, capturedInserts: unknown[
       if (table === 'ai_provider_configs' || table === 'ai_assistant_sessions') {
         return queryResult(null);
       }
+      if (table === 'employee_documents') {
+        if (filters.id) {
+          return queryResult(docsById.get(String(filters.id)) ?? null);
+        }
+        return queryResult(Array.from(docsById.values()));
+      }
       if (table === 'employees') {
+        if (filters.id === EMP_SELF_ID || filters.id === EMP_OTHER_ID) {
+          const empRow = {
+            id: filters.id,
+            organization_id: ORG_A_ID,
+            employee_code: filters.id === EMP_SELF_ID ? 'EMP-SELF' : 'EMP-OTHER',
+            first_name: 'Worker',
+            last_name: 'Sample',
+            email: 'worker@acme.test',
+            phone: null,
+            status: 'active',
+            department_id: null,
+            branch_id: BRANCH_A1_ID,
+            location_id: null,
+            cost_center_id: null,
+            position_title: null,
+            manager_id: null,
+            timezone: 'UTC',
+            hire_date: '2026-01-01',
+            termination_date: null,
+            user_id: null,
+            is_active: true,
+            created_at: new Date().toISOString(),
+            updated_at: new Date().toISOString(),
+          };
+          return queryResult(singleRow ? empRow : [empRow]);
+        }
         return queryResult([], 0);
       }
       return queryResult([], 0);
@@ -300,6 +387,11 @@ function createFakeUserClient(record: FakeTokenRecord, capturedInserts: unknown[
       },
       update: (data: unknown) => {
         mode = 'update';
+        payload = data;
+        return builder;
+      },
+      upsert: (data: unknown) => {
+        mode = 'insert';
         payload = data;
         return builder;
       },
@@ -320,9 +412,9 @@ function createFakeUserClient(record: FakeTokenRecord, capturedInserts: unknown[
       order: () => builder,
       range: () => builder,
       limit: () => builder,
-      maybeSingle: async () => resolveData(),
-      single: async () => resolveData(),
-      then: (resolve: (val: unknown) => void) => resolve(resolveData()),
+      maybeSingle: async () => resolveData(true),
+      single: async () => resolveData(true),
+      then: (resolve: (val: unknown) => void) => resolve(resolveData(false)),
     };
     return builder;
   };
@@ -330,6 +422,32 @@ function createFakeUserClient(record: FakeTokenRecord, capturedInserts: unknown[
   return {
     from: (table: string) => makeChain(table),
     rpc: async () => ({ data: {}, error: null }),
+    auth: {
+      resetPasswordForEmail: async () => ({ data: {}, error: null }),
+      admin: {
+        createUser: async ({ email }: { email: string }) => ({
+          data: { user: { id: '20000000-0000-4000-8000-000000000001', email } },
+          error: null,
+        }),
+        listUsers: async () => ({ data: { users: [] }, error: null }),
+      },
+    },
+    storage: {
+      from: () => ({
+        upload: async (path: string, buf: Buffer) => {
+          docBytesByPath.set(path, buf);
+          return { data: { path }, error: null };
+        },
+        download: async (path: string) => {
+          const buf = docBytesByPath.get(path);
+          return buf ? { data: buf, error: null } : { data: null, error: { message: 'Missing' } };
+        },
+        remove: async (paths: string[]) => {
+          for (const p of paths) docBytesByPath.delete(p);
+          return { data: [], error: null };
+        },
+      }),
+    },
   } as unknown as TypedSupabaseClient;
 }
 
@@ -337,6 +455,10 @@ describe('Phase 2 HTTP Tenant Isolation, Auth & RBAC (e2e)', () => {
   let app: INestApplication;
   let baseUrl: string;
   const capturedInserts: unknown[] = [];
+  const fakePlatformStore: FakePlatformStore = {
+    docsById: new Map<string, Record<string, unknown>>(),
+    docBytesByPath: new Map<string, Buffer>(),
+  };
 
   beforeAll(async () => {
     const mockSupabaseService: Partial<SupabaseService> = {
@@ -350,7 +472,7 @@ describe('Phase 2 HTTP Tenant Isolation, Auth & RBAC (e2e)', () => {
         return { id: found.userId, email: found.email };
       },
       createUserClient: (token: string) =>
-        createFakeUserClient(TOKENS[token], capturedInserts),
+        createFakeUserClient(TOKENS[token], capturedInserts, fakePlatformStore),
       hasAdminClient: () => false,
     };
 
@@ -721,6 +843,46 @@ describe('Phase 2 HTTP Tenant Isolation, Auth & RBAC (e2e)', () => {
       },
     );
     expect(essOverviewOk.status).toBe(200);
+
+    // Worker ID PDF upload, HR access, self-service view, and cross-worker isolation
+    const workerPdf = Buffer.from('%PDF-1.4\nworker-id-e2e\n%%EOF', 'utf8');
+    const createDocRes = await fetch(`${baseUrl}/api/v1/employees/${EMP_SELF_ID}/documents`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer token-admin-a',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        documentType: 'National ID / Passport',
+        title: 'Worker National ID',
+        documentNumber: 'NID-778899',
+        pdfFile: {
+          fileName: 'worker-id.pdf',
+          mimeType: 'application/pdf',
+          contentBase64: workerPdf.toString('base64'),
+        },
+      }),
+    });
+    expect(createDocRes.status).toBe(201);
+    const createdWorkerDoc = (await createDocRes.json()) as { id: string; fileName: string };
+    expect(createdWorkerDoc.fileName).toBe('worker-id.pdf');
+
+    const selfViewPdfRes = await fetch(
+      `${baseUrl}/api/v1/employees/${EMP_SELF_ID}/documents/${createdWorkerDoc.id}/file`,
+      {
+        headers: { Authorization: 'Bearer token-employee-a' },
+      },
+    );
+    expect(selfViewPdfRes.status).toBe(200);
+    expect(selfViewPdfRes.headers.get('content-type')).toContain('application/pdf');
+
+    const otherWorkerDocDenied = await fetch(
+      `${baseUrl}/api/v1/employees/${EMP_OTHER_ID}/documents/${createdWorkerDoc.id}/file`,
+      {
+        headers: { Authorization: 'Bearer token-employee-a' },
+      },
+    );
+    expect(otherWorkerDocDenied.status).toBe(403);
   });
 
   it('enforces Phase 6 mobile geofencing, privacy retention, and coordinate RBAC isolation', async () => {
@@ -1086,6 +1248,100 @@ describe('Phase 2 HTTP Tenant Isolation, Auth & RBAC (e2e)', () => {
       },
     );
     expect(supportDenied.status).toBe(403);
+
+    // Non-platform company admin CANNOT self-register organizations anymore
+    for (const [endpoint, bodyPayload] of [
+      ['/api/v1/organizations', { name: 'Rogue Org', slug: 'rogue-org', timezone: 'UTC' }],
+      [
+        '/api/v1/organizations/register',
+        { name: 'Rogue Pending', slug: 'rogue-pending', timezone: 'UTC', planCode: 'trial' },
+      ],
+    ] as const) {
+      const denied = await fetch(`${baseUrl}${endpoint}`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer token-admin-a',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(bodyPayload),
+      });
+      expect(denied.status).toBe(403);
+    }
+
+    // Platform owner CAN register new clients with subscription time periods and upload/view compliance PDFs
+    const regClientRes = await fetch(`${baseUrl}/api/v1/platform/organizations`, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer token-platform-owner',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: 'Al-Noor Transport',
+        slug: 'al-noor-transport',
+        timezone: 'Asia/Riyadh',
+        adminEmail: 'ceo@alnoor.example',
+        planCode: 'trial',
+        subscriptionStatus: 'active',
+        durationDays: 365,
+      }),
+    });
+    expect(regClientRes.status).toBe(201);
+    const regClientJson = (await regClientRes.json()) as { slug: string; adminEmail: string };
+    expect(regClientJson.slug).toBe('al-noor-transport');
+
+    const badDocRes = await fetch(
+      `${baseUrl}/api/v1/platform/organizations/${ORG_A_ID}/documents`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer token-platform-owner',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          documentType: 'cr',
+          fileName: 'cr-doc.pdf',
+          mimeType: 'application/pdf',
+          contentBase64: Buffer.from('not-a-pdf').toString('base64'),
+        }),
+      },
+    );
+    expect(badDocRes.status).toBe(400);
+
+    const pdfSample = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF', 'utf8');
+    const uploadDocRes = await fetch(
+      `${baseUrl}/api/v1/platform/organizations/${ORG_A_ID}/documents`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer token-platform-owner',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          documentType: 'cr',
+          fileName: 'company-cr.pdf',
+          mimeType: 'application/pdf',
+          contentBase64: pdfSample.toString('base64'),
+        }),
+      },
+    );
+    expect(uploadDocRes.status).toBe(201);
+    const uploadedDoc = (await uploadDocRes.json()) as { id: string };
+
+    const viewDocRes = await fetch(
+      `${baseUrl}/api/v1/platform/organizations/${ORG_A_ID}/documents/${uploadedDoc.id}/file`,
+      {
+        headers: { Authorization: 'Bearer token-platform-owner' },
+      },
+    );
+    expect(viewDocRes.status).toBe(200);
+    expect(viewDocRes.headers.get('content-type')).toContain('application/pdf');
+
+    const usersRes = await fetch(`${baseUrl}/api/v1/platform/users`, {
+      headers: { Authorization: 'Bearer token-platform-owner' },
+    });
+    expect(usersRes.status).toBe(200);
+    const usersText = await usersRes.text();
+    expect(usersText).not.toContain('password');
   });
 
   it(

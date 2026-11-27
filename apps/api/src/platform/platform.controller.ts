@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { TypedSupabaseClient } from '@timeos/database';
 import type { AuthContext } from '@timeos/shared';
@@ -6,24 +6,30 @@ import {
   approveOrganizationSchema,
   createSubscriptionPlanSchema,
   platformAuditQuerySchema,
+  platformRegisterClientSchema,
   suspendOrganizationSchema,
   updateCustomerConfigSchema,
   updateSubscriptionPlanSchema,
   updateTenantSubscriptionSchema,
+  uploadClientDocumentSchema,
   uuidSchema,
   type ApproveOrganizationInput,
   type CreateSubscriptionPlanInput,
   type PlatformAuditQueryInput,
+  type PlatformRegisterClientInput,
   type SuspendOrganizationInput,
   type UpdateCustomerConfigInput,
   type UpdateSubscriptionPlanInput,
   type UpdateTenantSubscriptionInput,
+  type UploadClientDocumentInput,
 } from '@timeos/validation';
+import type { Response } from 'express';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { UserSupabase } from '../auth/decorators/user-supabase.decorator';
 import { PlatformAdminGuard } from '../auth/guards/platform-admin.guard';
 import { SupabaseAuthGuard } from '../auth/guards/supabase-auth.guard';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
+import { sendPdfResponse } from '../common/storage/pdf-storage.helper';
 import { PlatformService } from './platform.service';
 
 @ApiTags('Platform Owner SaaS Console')
@@ -74,6 +80,66 @@ export class PlatformController {
   @ApiOperation({ summary: 'Monitor tenant organizations, plans, aggregate usage vs quotas, and activity' })
   listOrganizations(@UserSupabase() supabase: TypedSupabaseClient) {
     return this.platformService.listTenants(supabase);
+  }
+
+  @Post('organizations')
+  @ApiOperation({ summary: 'Register and provision a new client organization and its primary administrator' })
+  registerClient(
+    @UserSupabase() supabase: TypedSupabaseClient,
+    @CurrentUser() authContext: AuthContext,
+    @Body(new ZodValidationPipe(platformRegisterClientSchema)) body: PlatformRegisterClientInput,
+  ) {
+    return this.platformService.registerClient(supabase, authContext, body);
+  }
+
+  @Post('organizations/:organizationId/documents')
+  @ApiOperation({ summary: 'Upload or replace client compliance PDF (CR, VAT, National Address)' })
+  uploadClientDocument(
+    @UserSupabase() supabase: TypedSupabaseClient,
+    @CurrentUser() authContext: AuthContext,
+    @Param('organizationId') organizationId: string,
+    @Body(new ZodValidationPipe(uploadClientDocumentSchema)) body: UploadClientDocumentInput,
+  ) {
+    uuidSchema.parse(organizationId);
+    return this.platformService.uploadClientDocument(supabase, authContext, organizationId, body);
+  }
+
+  @Get('organizations/:organizationId/documents/:documentId/file')
+  @ApiOperation({ summary: 'View or download a client compliance PDF stored in the admin vault' })
+  async downloadClientDocument(
+    @UserSupabase() supabase: TypedSupabaseClient,
+    @CurrentUser() authContext: AuthContext,
+    @Param('organizationId') organizationId: string,
+    @Param('documentId') documentId: string,
+    @Query('download') download: string | undefined,
+    @Res() res: Response,
+  ) {
+    uuidSchema.parse(organizationId);
+    uuidSchema.parse(documentId);
+    const file = await this.platformService.downloadClientDocument(
+      supabase,
+      authContext,
+      organizationId,
+      documentId,
+    );
+    sendPdfResponse(res, file, download);
+  }
+
+  @Get('users')
+  @ApiOperation({ summary: 'List registered platform and client users without exposing credentials' })
+  listUsers(@UserSupabase() supabase: TypedSupabaseClient) {
+    return this.platformService.listUsers(supabase);
+  }
+
+  @Post('users/:userId/password-reset')
+  @ApiOperation({ summary: 'Trigger a password reset email for a registered user' })
+  triggerUserPasswordReset(
+    @UserSupabase() supabase: TypedSupabaseClient,
+    @CurrentUser() authContext: AuthContext,
+    @Param('userId') userId: string,
+  ) {
+    uuidSchema.parse(userId);
+    return this.platformService.triggerUserPasswordReset(supabase, authContext, userId);
   }
 
   @Post('organizations/:organizationId/approve')

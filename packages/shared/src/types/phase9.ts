@@ -31,6 +31,24 @@ export type PlanBillingModel = 'custom_quote' | 'per_employee' | 'tiered' | 'fre
 export type SupportAccessScope = 'config_read' | 'config_write' | 'diagnostics_readonly';
 export type SupportGrantStatus = 'pending' | 'active' | 'revoked' | 'expired';
 
+export type PlatformClientDocumentType = 'cr' | 'vat' | 'national_address';
+
+export const PLATFORM_CLIENT_DOCUMENT_LABELS: Record<PlatformClientDocumentType, string> = {
+  cr: 'Commercial Registration (CR)',
+  vat: 'VAT Certificate',
+  national_address: 'National Address',
+};
+
+export interface PlatformClientDocumentRecord {
+  id: string;
+  organizationId: string;
+  documentType: PlatformClientDocumentType;
+  fileName: string;
+  mimeType: 'application/pdf';
+  fileSizeBytes: number;
+  uploadedAt: Date;
+}
+
 export const PLATFORM_PRIVACY_HEALTH_NOTICE =
   'System health and tenant activity metrics contain aggregate operational counts only. Platform owners never receive unrestricted access to customer biometric records or employee PII.';
 
@@ -88,8 +106,12 @@ export interface PlatformTenantSummaryDto {
   planCode: string;
   planName: string;
   subscriptionStatus: TenantSubscriptionStatus;
+  startsAt?: Date | null;
   trialEndsAt: Date | null;
   endsAt: Date | null;
+  durationDays?: number | null;
+  autoSuspendOnExpiry?: boolean;
+  documents?: PlatformClientDocumentRecord[];
   maxEmployees: number;
   maxDevices: number;
   maxBranches: number;
@@ -179,4 +201,38 @@ export interface PlatformCustomerConfigViewDto {
   weekStartDay: 0 | 1 | 6;
   retentionDays: number;
   features: Required<OrganizationFeatures>;
+}
+
+export interface PlatformUserDirectoryMembershipDto {
+  organizationId: string;
+  organizationName: string;
+  organizationSlug: string;
+  roleCode: string;
+  roleName: string;
+  status: string;
+}
+
+export interface PlatformUserDirectoryItemDto {
+  id: string;
+  email: string;
+  fullName: string | null;
+  isPlatformAdmin: boolean;
+  isActive: boolean;
+  createdAt: Date;
+  lastSignInAt: Date | null;
+  memberships: PlatformUserDirectoryMembershipDto[];
+}
+
+export interface PlatformRegisterClientResultDto {
+  organizationId: string;
+  slug: string;
+  name: string;
+  adminUserId: string;
+  adminEmail: string;
+  planCode: string;
+  subscriptionStatus: TenantSubscriptionStatus;
+  startsAt: Date;
+  endsAt: Date | null;
+  trialEndsAt: Date | null;
+  passwordResetSent: boolean;
 }

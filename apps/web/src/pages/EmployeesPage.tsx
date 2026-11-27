@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Download, FileSpreadsheet, FileText, Pencil, Trash2, UserPlus, Users } from 'lucide-react';
+import {
+  Download,
+  Eye,
+  FileSpreadsheet,
+  FileText,
+  Pencil,
+  Trash2,
+  Upload,
+  UserPlus,
+  Users,
+} from 'lucide-react';
 import {
   EmployeeStatus,
   type Branch,
@@ -24,8 +34,10 @@ import {
   LoadingState,
   type DataTableColumn,
 } from '@timeos/ui';
+import { PdfPreviewModal } from '@/components/common/PdfPreviewModal';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { timeosApi } from '@/lib/api';
+import { formatPdfSizeKb, readPdfFileAsUploadPayload, triggerPdfBlobDownload } from '@/lib/pdf';
 import { useAuth } from '@/providers/auth-context';
 
 function docStatusVariant(
@@ -75,8 +87,28 @@ export function EmployeesPage() {
     issuedOn: '',
     expiresOn: '',
   });
+  const [docPdfFile, setDocPdfFile] = useState<File | null>(null);
   const [docError, setDocError] = useState<string | null>(null);
   const [savingDoc, setSavingDoc] = useState(false);
+  const [uploadingDocId, setUploadingDocId] = useState<string | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<{
+    employeeId: string;
+    doc: EmployeeDocumentRecord;
+    objectUrl: string;
+  } | null>(null);
+
+  // Optional initial Worker ID PDF collected during employee onboarding
+  const [workerIdForm, setWorkerIdForm] = useState<{
+    documentType: string;
+    documentNumber: string;
+    expiresOn: string;
+    file: File | null;
+  }>({
+    documentType: 'National ID / Passport',
+    documentNumber: '',
+    expiresOn: '',
+    file: null,
+  });
 
   // Bulk Excel/CSV import modal
   const [importOpen, setImportOpen] = useState(false);
@@ -166,9 +198,28 @@ export function EmployeesPage() {
     void loadDirectory();
   }, [loadDirectory]);
 
+  const closePdfPreview = useCallback(() => {
+    setPreviewDoc((prev) => {
+      if (prev?.objectUrl) URL.revokeObjectURL(prev.objectUrl);
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (previewDoc?.objectUrl) URL.revokeObjectURL(previewDoc.objectUrl);
+    };
+  }, [previewDoc]);
+
   const handleOpenCreate = () => {
     setFormError(null);
     setEditingEmployee(null);
+    setWorkerIdForm({
+      documentType: 'National ID / Passport',
+      documentNumber: '',
+      expiresOn: '',
+      file: null,
+    });
     setFormState({
       employeeCode: '',
       firstName: '',
@@ -280,7 +331,19 @@ export function EmployeesPage() {
 
     setSubmitting(true);
     try {
-      await timeosApi.createEmployee(accessToken, orgId, parsed.data);
+      const pdfFile = workerIdForm.file
+        ? await readPdfFileAsUploadPayload(workerIdForm.file)
+        : undefined;
+      const created = await timeosApi.createEmployee(accessToken, orgId, parsed.data);
+      if (pdfFile || workerIdForm.documentNumber.trim()) {
+        await timeosApi.createEmployeeDocument(accessToken, orgId, created.id, {
+          documentType: workerIdForm.documentType.trim() || 'National ID / Passport',
+          title: `${workerIdForm.documentType.trim() || 'National ID'} (${created.employeeCode})`,
+          documentNumber: workerIdForm.documentNumber.trim() || null,
+          expiresOn: workerIdForm.expiresOn || null,
+          pdfFile: pdfFile ?? null,
+        });
+      }
       setModalOpen(false);
       await loadDirectory();
     } catch (err) {
@@ -307,6 +370,7 @@ export function EmployeesPage() {
     setDocsEmployee(emp);
     setDocuments([]);
     setDocError(null);
+    setDocPdfFile(null);
     setDocForm({
       documentType: 'National ID / Passport',
       title: '',
@@ -331,20 +395,88 @@ export function EmployeesPage() {
     setDocError(null);
     setSavingDoc(true);
     try {
+      const pdfFile = docPdfFile ? await readPdfFileAsUploadPayload(docPdfFile) : null;
       await timeosApi.createEmployeeDocument(accessToken, orgId, docsEmployee.id, {
         documentType: docForm.documentType.trim(),
         title: docForm.title.trim(),
         documentNumber: docForm.documentNumber.trim() || null,
         issuedOn: docForm.issuedOn || null,
         expiresOn: docForm.expiresOn || null,
+        pdfFile,
       });
       const list = await timeosApi.listEmployeeDocuments(accessToken, orgId, docsEmployee.id);
       setDocuments(list);
+      setDocPdfFile(null);
       setDocForm((s) => ({ ...s, title: '', documentNumber: '', issuedOn: '', expiresOn: '' }));
     } catch (err) {
-      setDocError(err instanceof Error ? err.message : 'Unable to upload document metadata');
+      setDocError(err instanceof Error ? err.message : 'Unable to save worker document');
     } finally {
       setSavingDoc(false);
+    }
+  };
+
+  const handleAttachExistingDocPdf = async (
+    docId: string,
+    event: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || !accessToken || !orgId || !docsEmployee) return;
+    setDocError(null);
+    setUploadingDocId(docId);
+    try {
+      const payload = await readPdfFileAsUploadPayload(file);
+      const updated = await timeosApi.uploadEmployeeDocumentFile(
+        accessToken,
+        orgId,
+        docsEmployee.id,
+        docId,
+        payload,
+      );
+      setDocuments((prev) => prev.map((d) => (d.id === docId ? updated : d)));
+    } catch (err) {
+      setDocError(err instanceof Error ? err.message : 'Unable to upload worker PDF');
+    } finally {
+      setUploadingDocId(null);
+    }
+  };
+
+  const handleViewWorkerDocument = async (employeeId: string, doc: EmployeeDocumentRecord) => {
+    if (!accessToken || !orgId) return;
+    setDocError(null);
+    try {
+      const { blob } = await timeosApi.fetchEmployeeDocumentBlob(
+        accessToken,
+        orgId,
+        employeeId,
+        doc.id,
+        false,
+      );
+      closePdfPreview();
+      const objectUrl = URL.createObjectURL(blob);
+      setPreviewDoc({ employeeId, doc, objectUrl });
+    } catch (err) {
+      setDocError(err instanceof Error ? err.message : 'Unable to preview worker PDF');
+    }
+  };
+
+  const handleDownloadWorkerDocument = async (
+    employeeId: string,
+    doc: EmployeeDocumentRecord,
+  ) => {
+    if (!accessToken || !orgId) return;
+    setDocError(null);
+    try {
+      const { blob } = await timeosApi.fetchEmployeeDocumentBlob(
+        accessToken,
+        orgId,
+        employeeId,
+        doc.id,
+        true,
+      );
+      triggerPdfBlobDownload(blob, doc.fileName || `${doc.title}.pdf`);
+    } catch (err) {
+      setDocError(err instanceof Error ? err.message : 'Unable to download worker PDF');
     }
   };
 
@@ -832,6 +964,73 @@ export function EmployeesPage() {
             </div>
           )}
 
+          {!editingEmployee && (
+            <div className="space-y-2.5 rounded-xl border border-slate-200/80 bg-slate-50/75 p-3 dark:border-white/[0.08] dark:bg-slate-900/40">
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                Worker ID Document (Optional PDF)
+              </p>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <div className="space-y-1">
+                  <Label htmlFor="empIdDocType">ID Type</Label>
+                  <select
+                    id="empIdDocType"
+                    value={workerIdForm.documentType}
+                    onChange={(e) =>
+                      setWorkerIdForm((s) => ({ ...s, documentType: e.target.value }))
+                    }
+                    className="h-9 w-full rounded-xl border border-slate-200/90 bg-white/80 px-2.5 text-xs text-slate-800 dark:border-white/10 dark:bg-slate-900/80 dark:text-slate-100"
+                  >
+                    <option value="National ID / Passport">National ID / Passport</option>
+                    <option value="Iqama / Residency">Iqama / Residency</option>
+                    <option value="Passport">Passport</option>
+                    <option value="Work Permit">Work Permit</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="empIdDocNumber">ID Number</Label>
+                  <Input
+                    id="empIdDocNumber"
+                    value={workerIdForm.documentNumber}
+                    onChange={(e) =>
+                      setWorkerIdForm((s) => ({ ...s, documentNumber: e.target.value }))
+                    }
+                    placeholder="1092837465"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="empIdDocExpires">ID Expiry</Label>
+                  <Input
+                    id="empIdDocExpires"
+                    type="date"
+                    value={workerIdForm.expiresOn}
+                    onChange={(e) =>
+                      setWorkerIdForm((s) => ({ ...s, expiresOn: e.target.value }))
+                    }
+                  />
+                </div>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="empIdDocPdf">Attach Worker ID PDF (.pdf)</Label>
+                <input
+                  id="empIdDocPdf"
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] ?? null;
+                    setWorkerIdForm((s) => ({ ...s, file }));
+                  }}
+                  className="block w-full text-[11px] text-slate-600 file:mr-2 file:rounded-lg file:border-0 file:bg-brand-600 file:px-2.5 file:py-1 file:text-[11px] file:font-medium file:text-white dark:text-slate-300"
+                />
+                {workerIdForm.file && (
+                  <p className="font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
+                    Attached: {workerIdForm.file.name} (
+                    {formatPdfSizeKb(workerIdForm.file.size) ?? 'PDF'})
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-3">
             <Button
               type="button"
@@ -881,36 +1080,88 @@ export function EmployeesPage() {
             </p>
           ) : (
             <div className="space-y-2">
-              {documents.map((doc) => (
-                <div
-                  key={doc.id}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-slate-200/75 bg-white/60 px-3 py-2 text-xs dark:border-white/[0.08] dark:bg-slate-900/50"
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-slate-900 dark:text-white">
-                        {doc.title}
-                      </span>
-                      <Badge variant="outline">{doc.documentType}</Badge>
-                      <Badge variant={docStatusVariant(doc.status)}>{doc.status}</Badge>
+              {documents.map((doc) => {
+                const sizeLabel = formatPdfSizeKb(doc.fileSizeBytes);
+                const replaceInputId = `worker-doc-file-${doc.id}`;
+                return (
+                  <div
+                    key={doc.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/75 bg-white/60 px-3 py-2 text-xs dark:border-white/[0.08] dark:bg-slate-900/50"
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {doc.title}
+                        </span>
+                        <Badge variant="outline">{doc.documentType}</Badge>
+                        <Badge variant={docStatusVariant(doc.status)}>{doc.status}</Badge>
+                      </div>
+                      <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+                        {doc.documentNumber ? `#${doc.documentNumber} · ` : ''}
+                        Issued: {doc.issuedOn ?? '—'} · Expires: {doc.expiresOn ?? 'No expiry'}
+                        {doc.storagePath
+                          ? ` · PDF: ${doc.fileName ?? 'Stored PDF'}${sizeLabel ? ` (${sizeLabel})` : ''}`
+                          : ' · No PDF attached'}
+                      </p>
                     </div>
-                    <p className="mt-0.5 font-mono text-[11px] text-slate-500">
-                      {doc.documentNumber ? `#${doc.documentNumber} · ` : ''}
-                      Issued: {doc.issuedOn ?? '—'} · Expires: {doc.expiresOn ?? 'No expiry'}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {doc.storagePath && docsEmployee && (
+                        <>
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            aria-label={`View PDF for ${doc.title}`}
+                            onClick={() => void handleViewWorkerDocument(docsEmployee.id, doc)}
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            View PDF
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`Download PDF for ${doc.title}`}
+                            onClick={() => void handleDownloadWorkerDocument(docsEmployee.id, doc)}
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                          </Button>
+                        </>
+                      )}
+                      {canManageEmployees && (
+                        <>
+                          <label
+                            htmlFor={replaceInputId}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200/90 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+                          >
+                            <Upload className="h-3 w-3" />
+                            {uploadingDocId === doc.id
+                              ? 'Uploading...'
+                              : doc.storagePath
+                                ? 'Replace PDF'
+                                : 'Upload PDF'}
+                          </label>
+                          <input
+                            id={replaceInputId}
+                            type="file"
+                            accept="application/pdf,.pdf"
+                            className="sr-only"
+                            onChange={(e) => void handleAttachExistingDocPdf(doc.id, e)}
+                          />
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`Delete ${doc.title}`}
+                            onClick={() => void handleDeleteDocument(doc.id)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-red-500" />
+                          </Button>
+                        </>
+                      )}
+                    </div>
                   </div>
-                  {canManageEmployees && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      aria-label={`Delete ${doc.title}`}
-                      onClick={() => void handleDeleteDocument(doc.id)}
-                    >
-                      <Trash2 className="h-3.5 w-3.5 text-red-500" />
-                    </Button>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
@@ -920,16 +1171,23 @@ export function EmployeesPage() {
               className="space-y-3 rounded-xl border border-slate-200/80 bg-slate-50/70 p-3 dark:border-white/[0.08] dark:bg-slate-900/40"
             >
               <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                Register New Document
+                Register New Document &amp; PDF
               </p>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <div>
                   <Label htmlFor="docType">Category</Label>
-                  <Input
+                  <select
                     id="docType"
                     value={docForm.documentType}
                     onChange={(e) => setDocForm((s) => ({ ...s, documentType: e.target.value }))}
-                  />
+                    className="h-9 w-full rounded-xl border border-slate-200/90 bg-white/80 px-3 text-xs text-slate-800 dark:border-white/10 dark:bg-slate-900/80 dark:text-slate-100"
+                  >
+                    <option value="National ID / Passport">National ID / Passport</option>
+                    <option value="Iqama / Residency">Iqama / Residency</option>
+                    <option value="Passport">Passport</option>
+                    <option value="Work Permit">Work Permit</option>
+                    <option value="Employment Contract">Employment Contract</option>
+                  </select>
                 </div>
                 <div>
                   <Label htmlFor="docTitle">Document Title</Label>
@@ -937,7 +1195,7 @@ export function EmployeesPage() {
                     id="docTitle"
                     value={docForm.title}
                     onChange={(e) => setDocForm((s) => ({ ...s, title: e.target.value }))}
-                    placeholder="Employment Contract 2026"
+                    placeholder="National ID Copy 2026"
                   />
                 </div>
                 <div>
@@ -969,6 +1227,24 @@ export function EmployeesPage() {
                   </div>
                 </div>
               </div>
+              <div className="space-y-1">
+                <Label htmlFor="docPdfAttachment">Attach PDF Document (Optional, .pdf)</Label>
+                <input
+                  id="docPdfAttachment"
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] ?? null;
+                    setDocPdfFile(file);
+                  }}
+                  className="block w-full text-[11px] text-slate-600 file:mr-2 file:rounded-lg file:border-0 file:bg-brand-600 file:px-2.5 file:py-1 file:text-[11px] file:font-medium file:text-white dark:text-slate-300"
+                />
+                {docPdfFile && (
+                  <p className="font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
+                    Attached: {docPdfFile.name} ({formatPdfSizeKb(docPdfFile.size) ?? 'PDF'})
+                  </p>
+                )}
+              </div>
               <div className="flex justify-end">
                 <Button
                   type="submit"
@@ -976,7 +1252,7 @@ export function EmployeesPage() {
                   size="sm"
                   disabled={savingDoc || docForm.title.trim().length < 2}
                 >
-                  {savingDoc ? 'Adding...' : 'Add Document'}
+                  {savingDoc ? 'Saving...' : 'Save Document'}
                 </Button>
               </div>
             </form>
@@ -1098,6 +1374,23 @@ export function EmployeesPage() {
           )}
         </div>
       </GlassModal>
+
+      <PdfPreviewModal
+        open={Boolean(previewDoc)}
+        title={
+          previewDoc && docsEmployee
+            ? `${docsEmployee.firstName} ${docsEmployee.lastName} · ${previewDoc.doc.title}`
+            : ''
+        }
+        fileName={previewDoc?.doc.fileName ?? `${previewDoc?.doc.title ?? 'document'}.pdf`}
+        objectUrl={previewDoc?.objectUrl ?? null}
+        onDownload={
+          previewDoc
+            ? () => void handleDownloadWorkerDocument(previewDoc.employeeId, previewDoc.doc)
+            : undefined
+        }
+        onClose={closePdfPreview}
+      />
     </div>
   );
 }

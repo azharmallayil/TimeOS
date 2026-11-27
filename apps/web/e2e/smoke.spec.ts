@@ -39,10 +39,7 @@ test.describe('TimeOS Phase 2 Auth Guard & Public Routes Browser Suite', () => {
       await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
     }
 
-    await page.getByRole('tab', { name: 'Register' }).click();
-    await expect(
-      page.getByRole('heading', { name: 'Create organization account' }),
-    ).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'Register' })).toHaveCount(0);
 
     await page.getByRole('tab', { name: 'Reset' }).click();
     await expect(page.getByRole('heading', { name: 'Recover password' })).toBeVisible();

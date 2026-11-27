@@ -18,11 +18,13 @@ export function RootLayout() {
     useAuth();
 
   const isPublicPath = PUBLIC_PATHS.includes(pathname);
+  const isPlatformAdmin = Boolean(authContext?.user?.isPlatformAdmin);
   const needsOnboarding =
     status === 'authenticated' &&
     !apiError &&
     authContext !== null &&
-    authContext.memberships.length === 0;
+    authContext.memberships.length === 0 &&
+    !isPlatformAdmin;
 
   useEffect(() => {
     if (isPasswordRecovery && pathname !== '/reset-password') {
@@ -40,8 +42,18 @@ export function RootLayout() {
 
     if (needsOnboarding && !isPublicPath && pathname !== '/onboarding') {
       void router.navigate({ to: '/onboarding', replace: true });
+      return;
     }
-  }, [isPasswordRecovery, isPublicPath, needsOnboarding, pathname, router, status]);
+
+    if (
+      status === 'authenticated' &&
+      isPlatformAdmin &&
+      authContext?.memberships.length === 0 &&
+      (pathname === '/' || pathname === '/dashboard' || pathname === '/onboarding')
+    ) {
+      void router.navigate({ to: '/platform', replace: true });
+    }
+  }, [isPlatformAdmin, isPasswordRecovery, isPublicPath, needsOnboarding, pathname, router, status, authContext?.memberships.length]);
 
   if (isPublicPath) {
     return <Outlet />;
@@ -108,6 +120,7 @@ export function RootLayout() {
 
 export function LoginRouteView() {
   const router = useRouter();
+  const { authContext } = useAuth();
   return (
     <LoginPage
       onNavigateDashboard={() => {
@@ -116,6 +129,8 @@ export function LoginRouteView() {
         if (intended === '/mobile') {
           sessionStorage.removeItem('timeos_post_login_path');
           void router.navigate({ to: '/mobile' });
+        } else if (authContext?.user?.isPlatformAdmin && authContext.memberships.length === 0) {
+          void router.navigate({ to: '/platform' });
         } else {
           void router.navigate({ to: '/dashboard' });
         }

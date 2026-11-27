@@ -28,7 +28,7 @@ export function AcceptInvitePage({ onAccepted, onNavigateLogin }: AcceptInvitePa
     setSuccessMsg(null);
 
     if (!accessToken) {
-      setErrorMsg('Please sign in or register with the invited email before accepting.');
+      setErrorMsg('Please sign in with the invited email address before accepting.');
       return;
     }
 
@@ -78,7 +78,7 @@ export function AcceptInvitePage({ onAccepted, onNavigateLogin }: AcceptInvitePa
           <div className="mt-4 space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300">
             <p>Sign in with the email address that received this invitation.</p>
             <Button type="button" variant="secondary" size="sm" onClick={onNavigateLogin}>
-              Sign In or Register
+              Sign In
             </Button>
           </div>
         )}

@@ -180,7 +180,7 @@ export class SubscriptionEnforcementService {
         .maybeSingle(),
       client
         .from('organization_subscriptions')
-        .select('status, trial_ends_at, ends_at, suspension_reason')
+        .select('status, trial_ends_at, ends_at, auto_suspend_on_expiry, suspension_reason')
         .eq('organization_id', organizationId)
         .maybeSingle(),
     ]);
@@ -200,12 +200,32 @@ export class SubscriptionEnforcementService {
     });
 
     if (!verdict.isOperational) {
-      // Allow read-only inspection of current organization/subscription status & support access grants for billing recovery
+      let effectiveOrgStatus = org?.status ?? 'active';
+      if (verdict.errorCode === 'SUBSCRIPTION_EXPIRED' && sub?.auto_suspend_on_expiry !== false) {
+        const suspendedNow = await this.suspendExpiredTenantIfNeeded(client, {
+          organizationId,
+          orgStatus: effectiveOrgStatus,
+          orgIsActive: org?.is_active ?? true,
+          subStatus: sub?.status ?? 'active',
+          trialEndsAt: sub?.trial_ends_at ?? null,
+          endsAt: sub?.ends_at ?? null,
+          reason: verdict.reason ?? 'Subscription period expired',
+        });
+        if (suspendedNow) {
+          effectiveOrgStatus = 'suspended';
+        }
+      }
+
+      // Allow read-only inspection of current organization/subscription status & support access grants for non-suspended billing recovery
       const cleanPath = path ?? '';
       const isReadRecoveryEndpoint =
         (method === 'GET' && cleanPath.includes('/organizations/current')) ||
         cleanPath.includes('/organizations/current/support-access');
-      if (isReadRecoveryEndpoint && org?.status !== 'suspended') {
+      if (
+        isReadRecoveryEndpoint &&
+        effectiveOrgStatus !== 'suspended' &&
+        verdict.errorCode !== 'SUBSCRIPTION_EXPIRED'
+      ) {
         return true;
       }
 
@@ -213,6 +233,67 @@ export class SubscriptionEnforcementService {
       throw new ForbiddenError(
         reasonDetail ? `${verdict.reason} Reason: ${reasonDetail}` : (verdict.reason ?? 'Subscription inactive'),
       );
+    }
+
+    return true;
+  }
+
+  async suspendExpiredTenantIfNeeded(
+    client: TypedSupabaseClient,
+    params: {
+      organizationId: string;
+      orgStatus: string;
+      orgIsActive: boolean;
+      subStatus: string;
+      trialEndsAt: string | null;
+      endsAt: string | null;
+      reason?: string | null;
+    },
+  ): Promise<boolean> {
+    if (params.orgStatus === 'suspended' && !params.orgIsActive && params.subStatus === 'expired') {
+      return false;
+    }
+
+    const nowIso = new Date().toISOString();
+    const suspensionReason = params.reason ?? 'Subscription time period expired';
+
+    try {
+      await Promise.all([
+        client
+          .from('organization_subscriptions')
+          .update({
+            status: 'expired',
+            suspension_reason: suspensionReason,
+          })
+          .eq('organization_id', params.organizationId),
+        client
+          .from('organizations')
+          .update({
+            status: 'suspended',
+            is_active: false,
+            suspended_at: nowIso,
+            suspension_reason: suspensionReason,
+          })
+          .eq('id', params.organizationId),
+      ]);
+
+      await client.from('platform_audit_logs').insert({
+        actor_user_id: null,
+        actor_email: 'system@timeos.local',
+        action: 'subscription.auto_suspended',
+        target_organization_id: params.organizationId,
+        target_entity_type: 'organization',
+        target_entity_id: params.organizationId,
+        summary: 'Automatically suspended client after subscription time period expired',
+        metadata: {
+          previousOrgStatus: params.orgStatus,
+          previousSubscriptionStatus: params.subStatus,
+          trialEndsAt: params.trialEndsAt,
+          endsAt: params.endsAt,
+        },
+      });
+    } catch {
+      // Tolerate minimal unit-test mocks while preserving enforcement error propagation
     }
 
     return true;

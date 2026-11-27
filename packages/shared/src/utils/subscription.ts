@@ -175,3 +175,53 @@ export function isPlatformModuleEnabled(
 ): boolean {
   return modules[moduleKey] !== false;
 }
+
+export function computeSubscriptionWindow(input: {
+  status: 'trial' | 'active' | TenantSubscriptionStatus;
+  startsAt?: string | Date | null;
+  endsAt?: string | Date | null;
+  trialEndsAt?: string | Date | null;
+  durationDays?: number | null;
+  defaultTrialDays?: number;
+  referenceNowUtc?: Date;
+}): {
+  startsAt: Date;
+  endsAt: Date | null;
+  trialEndsAt: Date | null;
+  durationDays: number | null;
+} {
+  const start = input.startsAt ? new Date(input.startsAt) : new Date(input.referenceNowUtc ?? new Date());
+  let end = input.endsAt ? new Date(input.endsAt) : null;
+  let trialEnd = input.trialEndsAt ? new Date(input.trialEndsAt) : null;
+
+  if (!end && input.durationDays && input.durationDays > 0) {
+    end = new Date(start.getTime() + input.durationDays * 86_400_000);
+  }
+
+  if (input.status === 'trial') {
+    if (!trialEnd) {
+      if (end) {
+        trialEnd = new Date(end.getTime());
+      } else {
+        const days = input.durationDays ?? input.defaultTrialDays ?? 14;
+        trialEnd = new Date(start.getTime() + Math.max(days, 1) * 86_400_000);
+        end = new Date(trialEnd.getTime());
+      }
+    } else if (!end) {
+      end = new Date(trialEnd.getTime());
+    }
+  }
+
+  const resolvedEnd = end ?? (input.status === 'trial' ? trialEnd : null);
+  const durationDays =
+    resolvedEnd && resolvedEnd.getTime() > start.getTime()
+      ? Math.max(1, Math.round((resolvedEnd.getTime() - start.getTime()) / 86_400_000))
+      : null;
+
+  return {
+    startsAt: start,
+    endsAt: resolvedEnd,
+    trialEndsAt: input.status === 'trial' ? trialEnd : input.trialEndsAt ? new Date(input.trialEndsAt) : null,
+    durationDays,
+  };
+}

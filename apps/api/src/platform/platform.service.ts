@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
 import type { Json, Tables, TablesUpdate, TypedSupabaseClient } from '@timeos/database';
 import {
@@ -6,15 +7,21 @@ import {
   NotFoundError,
   PLATFORM_PRIVACY_HEALTH_NOTICE,
   ValidationError,
+  computeSubscriptionWindow,
+  evaluateSubscriptionStatus,
   normalizeOrganizationModules,
   type AuthContext,
   type OrganizationLifecycleStatus,
   type OrganizationUsageSnapshotRecord,
   type PlanBillingModel,
   type PlatformAuditLogRecord,
+  type PlatformClientDocumentRecord,
+  type PlatformClientDocumentType,
   type PlatformCustomerConfigViewDto,
+  type PlatformRegisterClientResultDto,
   type PlatformSystemHealthDto,
   type PlatformTenantSummaryDto,
+  type PlatformUserDirectoryItemDto,
   type SubscriptionPlanRecord,
   type SupportAccessGrantRecord,
   type SupportAccessScope,
@@ -25,11 +32,18 @@ import type {
   ApproveOrganizationInput,
   CreateSubscriptionPlanInput,
   PlatformAuditQueryInput,
+  PlatformRegisterClientInput,
   SuspendOrganizationInput,
   UpdateCustomerConfigInput,
   UpdateSubscriptionPlanInput,
   UpdateTenantSubscriptionInput,
+  UploadClientDocumentInput,
 } from '@timeos/validation';
+import {
+  downloadPdfFromStorageBucket,
+  removePdfFromStorageBucket,
+  uploadPdfToStorageBucket,
+} from '../common/storage/pdf-storage.helper';
 import { SupabaseService } from '../supabase/supabase.service';
 import { SubscriptionEnforcementService } from './subscription-enforcement.service';
 
@@ -213,7 +227,7 @@ export class PlatformService {
 
   async listTenants(supabase: TypedSupabaseClient): Promise<PlatformTenantSummaryDto[]> {
     const client = this.getClient(supabase);
-    const [orgsRes, subsRes, plansRes, grantsRes, empRes, devRes, brRes, memRes] = await Promise.all([
+    const [orgsRes, subsRes, plansRes, grantsRes, empRes, devRes, brRes, memRes, docsRes] = await Promise.all([
       client.from('organizations').select('*').order('created_at', { ascending: false }).limit(200),
       client.from('organization_subscriptions').select('*'),
       client.from('subscription_plans').select('*'),
@@ -225,6 +239,9 @@ export class PlatformService {
       client.from('devices').select('organization_id, is_active, active_status'),
       client.from('branches').select('organization_id, is_active'),
       client.from('user_organization_memberships').select('organization_id, status, is_active'),
+      client
+        .from('platform_client_documents')
+        .select('id, organization_id, document_type, file_name, mime_type, file_size_bytes, uploaded_at'),
     ]);
 
     if (orgsRes.error) throw new ValidationError(orgsRes.error.message);
@@ -237,6 +254,21 @@ export class PlatformService {
       if (!g.revoked_at && new Date(g.expires_at).getTime() > nowMs) {
         activeGrantsByOrg.add(g.organization_id);
       }
+    }
+
+    const docsByOrg = new Map<string, PlatformClientDocumentRecord[]>();
+    for (const d of docsRes.data ?? []) {
+      const list = docsByOrg.get(d.organization_id) ?? [];
+      list.push({
+        id: d.id,
+        organizationId: d.organization_id,
+        documentType: d.document_type as PlatformClientDocumentType,
+        fileName: d.file_name,
+        mimeType: 'application/pdf',
+        fileSizeBytes: d.file_size_bytes,
+        uploadedAt: new Date(d.uploaded_at),
+      });
+      docsByOrg.set(d.organization_id, list);
     }
 
     const empCount = new Map<string, number>();
@@ -264,22 +296,73 @@ export class PlatformService {
       }
     }
 
-    return (orgsRes.data ?? []).map((org) => {
+    const summaries: PlatformTenantSummaryDto[] = [];
+    for (const org of orgsRes.data ?? []) {
       const sub = subByOrg.get(org.id);
       const plan = sub ? planMap.get(sub.plan_id) : undefined;
-      return {
+
+      let effectiveStatus = org.status as OrganizationLifecycleStatus;
+      let effectiveIsActive = org.is_active;
+      let effectiveSubStatus = (sub?.status ?? 'trial') as TenantSubscriptionStatus;
+      let effectiveSuspendedAt = org.suspended_at ? new Date(org.suspended_at) : null;
+      let effectiveSuspensionReason = org.suspension_reason ?? sub?.suspension_reason ?? null;
+
+      if (sub) {
+        const verdict = evaluateSubscriptionStatus({
+          organizationStatus: org.status,
+          organizationIsActive: org.is_active,
+          subscriptionStatus: sub.status,
+          trialEndsAt: sub.trial_ends_at,
+          endsAt: sub.ends_at,
+        });
+        if (
+          !verdict.isOperational &&
+          verdict.errorCode === 'SUBSCRIPTION_EXPIRED' &&
+          sub.auto_suspend_on_expiry !== false
+        ) {
+          await this.enforcement.suspendExpiredTenantIfNeeded(client, {
+            organizationId: org.id,
+            orgStatus: org.status,
+            orgIsActive: org.is_active,
+            subStatus: sub.status,
+            trialEndsAt: sub.trial_ends_at,
+            endsAt: sub.ends_at,
+            reason: verdict.reason ?? 'Subscription period expired',
+          });
+          effectiveStatus = 'suspended';
+          effectiveIsActive = false;
+          effectiveSubStatus = 'expired';
+          effectiveSuspendedAt = effectiveSuspendedAt ?? new Date();
+          effectiveSuspensionReason = verdict.reason ?? 'Subscription period expired';
+        }
+      }
+
+      const startsAt = sub?.starts_at ? new Date(sub.starts_at) : null;
+      const endsAt = sub?.ends_at ? new Date(sub.ends_at) : null;
+      const trialEndsAt = sub?.trial_ends_at ? new Date(sub.trial_ends_at) : null;
+      const windowEnd = endsAt ?? trialEndsAt;
+      const durationDays =
+        startsAt && windowEnd && windowEnd.getTime() > startsAt.getTime()
+          ? Math.max(1, Math.round((windowEnd.getTime() - startsAt.getTime()) / 86_400_000))
+          : null;
+
+      summaries.push({
         id: org.id,
         name: org.name,
         slug: org.slug,
-        status: org.status as OrganizationLifecycleStatus,
-        isActive: org.is_active,
+        status: effectiveStatus,
+        isActive: effectiveIsActive,
         contactEmail: org.contact_email,
         countryCode: org.country_code,
         planCode: plan?.code ?? 'trial',
         planName: plan?.name ?? 'Trial',
-        subscriptionStatus: (sub?.status ?? 'trial') as TenantSubscriptionStatus,
-        trialEndsAt: sub?.trial_ends_at ? new Date(sub.trial_ends_at) : null,
-        endsAt: sub?.ends_at ? new Date(sub.ends_at) : null,
+        subscriptionStatus: effectiveSubStatus,
+        startsAt,
+        trialEndsAt,
+        endsAt,
+        durationDays,
+        autoSuspendOnExpiry: sub?.auto_suspend_on_expiry ?? true,
+        documents: docsByOrg.get(org.id) ?? [],
         maxEmployees: sub?.max_employees_override ?? plan?.max_employees ?? 25,
         maxDevices: sub?.max_devices_override ?? plan?.max_devices ?? 5,
         maxBranches: sub?.max_branches_override ?? plan?.max_branches ?? 3,
@@ -293,11 +376,13 @@ export class PlatformService {
         hasActiveSupportGrant: activeGrantsByOrg.has(org.id),
         lastActivityAt: org.last_activity_at ? new Date(org.last_activity_at) : null,
         approvedAt: org.approved_at ? new Date(org.approved_at) : null,
-        suspendedAt: org.suspended_at ? new Date(org.suspended_at) : null,
-        suspensionReason: org.suspension_reason ?? sub?.suspension_reason ?? null,
+        suspendedAt: effectiveSuspendedAt,
+        suspensionReason: effectiveSuspensionReason,
         createdAt: new Date(org.created_at),
-      };
-    });
+      });
+    }
+
+    return summaries;
   }
 
   async approveOrganization(
@@ -420,12 +505,22 @@ export class PlatformService {
     organizationId: string,
   ): Promise<{ organizationId: string; status: string }> {
     const client = this.getClient(supabase);
-    const { data: org } = await client
-      .from('organizations')
-      .select('id, name')
-      .eq('id', organizationId)
-      .maybeSingle();
+    const [{ data: org }, { data: sub }] = await Promise.all([
+      client.from('organizations').select('id, name').eq('id', organizationId).maybeSingle(),
+      client
+        .from('organization_subscriptions')
+        .select('status, trial_ends_at, ends_at')
+        .eq('organization_id', organizationId)
+        .maybeSingle(),
+    ]);
     if (!org) throw new NotFoundError('Organization', organizationId);
+
+    const nowMs = Date.now();
+    if (sub?.ends_at && new Date(sub.ends_at).getTime() <= nowMs) {
+      throw new ValidationError(
+        'Subscription time period has ended. Extend the subscription end date or duration via Manage Subscription before reactivating.',
+      );
+    }
 
     await client
       .from('organizations')
@@ -466,25 +561,63 @@ export class PlatformService {
     input: UpdateTenantSubscriptionInput,
   ) {
     const client = this.getClient(supabase);
-    const [{ data: org }, { data: plan }] = await Promise.all([
-      client.from('organizations').select('id, name').eq('id', organizationId).maybeSingle(),
+    const [{ data: org }, { data: plan }, { data: existingSub }] = await Promise.all([
+      client
+        .from('organizations')
+        .select('id, name, status, approved_at')
+        .eq('id', organizationId)
+        .maybeSingle(),
       client
         .from('subscription_plans')
-        .select('id, code, name')
+        .select('id, code, name, trial_days')
         .eq('code', input.planCode)
+        .maybeSingle(),
+      client
+        .from('organization_subscriptions')
+        .select('id, starts_at, ends_at, trial_ends_at, auto_suspend_on_expiry')
+        .eq('organization_id', organizationId)
         .maybeSingle(),
     ]);
 
     if (!org) throw new NotFoundError('Organization', organizationId);
     if (!plan) throw new NotFoundError('SubscriptionPlan', input.planCode);
 
+    const windowStart =
+      input.startsAt
+        ? new Date(input.startsAt)
+        : input.durationDays && !input.endsAt
+          ? new Date()
+          : existingSub?.starts_at
+            ? new Date(existingSub.starts_at)
+            : new Date();
+
+    const win = computeSubscriptionWindow({
+      status: input.status,
+      startsAt: windowStart,
+      endsAt: input.endsAt !== undefined ? input.endsAt : input.durationDays ? null : existingSub?.ends_at,
+      trialEndsAt:
+        input.trialEndsAt !== undefined
+          ? input.trialEndsAt
+          : input.durationDays
+            ? null
+            : existingSub?.trial_ends_at,
+      durationDays: input.durationDays,
+      defaultTrialDays: plan.trial_days,
+    });
+
+    const resolvedAutoSuspend =
+      input.autoSuspendOnExpiry ?? existingSub?.auto_suspend_on_expiry ?? true;
+    const nowIso = new Date().toISOString();
+
     const { error } = await client
       .from('organization_subscriptions')
       .update({
         plan_id: plan.id,
         status: input.status,
-        trial_ends_at: input.trialEndsAt ?? null,
-        ends_at: input.endsAt ?? null,
+        starts_at: win.startsAt.toISOString(),
+        trial_ends_at: win.trialEndsAt ? win.trialEndsAt.toISOString() : null,
+        ends_at: win.endsAt ? win.endsAt.toISOString() : null,
+        auto_suspend_on_expiry: resolvedAutoSuspend,
         max_employees_override: input.maxEmployeesOverride ?? null,
         max_devices_override: input.maxDevicesOverride ?? null,
         max_branches_override: input.maxBranchesOverride ?? null,
@@ -496,16 +629,50 @@ export class PlatformService {
 
     if (error) throw new ValidationError(error.message);
 
-    if (input.status === 'suspended' || input.status === 'cancelled') {
+    if (input.status === 'suspended' || input.status === 'cancelled' || input.status === 'expired') {
       await client
         .from('organizations')
         .update({
           status: 'suspended',
-          suspended_at: new Date().toISOString(),
+          is_active: false,
+          suspended_at: nowIso,
           suspended_by: authContext.user.id,
           suspension_reason: input.suspensionReason ?? `Subscription ${input.status}`,
         })
         .eq('id', organizationId);
+    } else if (input.status === 'active' || input.status === 'trial') {
+      const verdict = evaluateSubscriptionStatus({
+        organizationStatus: 'active',
+        organizationIsActive: true,
+        subscriptionStatus: input.status,
+        trialEndsAt: win.trialEndsAt,
+        endsAt: win.endsAt,
+      });
+
+      if (verdict.isOperational) {
+        await client
+          .from('organizations')
+          .update({
+            status: 'active',
+            is_active: true,
+            approved_at: org.approved_at ?? nowIso,
+            approved_by: authContext.user.id,
+            suspended_at: null,
+            suspended_by: null,
+            suspension_reason: null,
+          })
+          .eq('id', organizationId);
+      } else if (verdict.errorCode === 'SUBSCRIPTION_EXPIRED' && resolvedAutoSuspend) {
+        await this.enforcement.suspendExpiredTenantIfNeeded(client, {
+          organizationId,
+          orgStatus: org.status,
+          orgIsActive: true,
+          subStatus: input.status,
+          trialEndsAt: win.trialEndsAt ? win.trialEndsAt.toISOString() : null,
+          endsAt: win.endsAt ? win.endsAt.toISOString() : null,
+          reason: verdict.reason,
+        });
+      }
     }
 
     await this.logPlatformAction(client, {
@@ -518,6 +685,9 @@ export class PlatformService {
       metadata: {
         planCode: plan.code,
         status: input.status,
+        startsAt: win.startsAt.toISOString(),
+        endsAt: win.endsAt ? win.endsAt.toISOString() : null,
+        durationDays: win.durationDays,
         maxEmployeesOverride: input.maxEmployeesOverride ?? null,
         maxDevicesOverride: input.maxDevicesOverride ?? null,
         maxBranchesOverride: input.maxBranchesOverride ?? null,
@@ -616,7 +786,9 @@ export class PlatformService {
     const client = this.getClient(supabase);
     const [orgsRes, subsRes, empRes, devRes, grantsRes] = await Promise.all([
       client.from('organizations').select('id, status, is_active'),
-      client.from('organization_subscriptions').select('status, trial_ends_at, ends_at'),
+      client
+        .from('organization_subscriptions')
+        .select('organization_id, status, trial_ends_at, ends_at, auto_suspend_on_expiry'),
       client.from('employees').select('id', { count: 'exact', head: true }).neq('status', 'terminated'),
       client.from('devices').select('id, connection_status, is_active'),
       client.from('platform_support_access_grants').select('id, status, expires_at, revoked_at').eq('status', 'active'),
@@ -624,8 +796,42 @@ export class PlatformService {
 
     const nowMs = Date.now();
     const sevenDaysMs = nowMs + 7 * 86_400_000;
-    const orgs = orgsRes.data ?? [];
-    const subs = subsRes.data ?? [];
+    const orgs = (orgsRes.data ?? []).map((o) => ({ ...o }));
+    const subs = (subsRes.data ?? []) as Array<
+      Tables<'organization_subscriptions'>
+    >;
+    const subByOrgId = new Map(subs.map((s) => [s.organization_id, s]));
+
+    for (const org of orgs) {
+      const sub = subByOrgId.get(org.id);
+      if (!sub) continue;
+      const verdict = evaluateSubscriptionStatus({
+        organizationStatus: org.status,
+        organizationIsActive: org.is_active,
+        subscriptionStatus: sub.status,
+        trialEndsAt: sub.trial_ends_at,
+        endsAt: sub.ends_at,
+      });
+      if (
+        !verdict.isOperational &&
+        verdict.errorCode === 'SUBSCRIPTION_EXPIRED' &&
+        sub.auto_suspend_on_expiry !== false
+      ) {
+        await this.enforcement.suspendExpiredTenantIfNeeded(client, {
+          organizationId: org.id,
+          orgStatus: org.status,
+          orgIsActive: org.is_active,
+          subStatus: sub.status,
+          trialEndsAt: sub.trial_ends_at,
+          endsAt: sub.ends_at,
+          reason: verdict.reason,
+        });
+        org.status = 'suspended';
+        org.is_active = false;
+        sub.status = 'expired';
+      }
+    }
+
     const devs = (devRes.data ?? []).filter((d) => d.is_active);
     const grants = (grantsRes.data ?? []).filter(
       (g) => !g.revoked_at && new Date(g.expires_at).getTime() > nowMs,
@@ -848,5 +1054,492 @@ export class PlatformService {
     });
 
     return this.getCustomerSupportConfig(supabase, authContext, organizationId);
+  }
+
+  private async resolveOrCreateClientAdminUser(
+    client: TypedSupabaseClient,
+    params: {
+      adminEmail: string;
+      adminFullName?: string;
+      adminInitialPassword?: string;
+      timezone: string;
+    },
+  ): Promise<{ userId: string; passwordResetSent: boolean }> {
+    const cleanEmail = params.adminEmail.trim().toLowerCase();
+    const { data: existingPublicUser } = await client
+      .from('users')
+      .select('id')
+      .eq('email', cleanEmail)
+      .maybeSingle();
+
+    if (existingPublicUser?.id) {
+      return { userId: existingPublicUser.id, passwordResetSent: false };
+    }
+
+    const adminAuth = client.auth?.admin;
+    if (!adminAuth || typeof adminAuth.createUser !== 'function') {
+      throw new ValidationError(
+        'Server admin credentials (SUPABASE_SERVICE_ROLE_KEY) are required to create new client administrator accounts.',
+      );
+    }
+
+    const passwordToSet =
+      params.adminInitialPassword && params.adminInitialPassword.length >= 8
+        ? params.adminInitialPassword
+        : `${randomBytes(18).toString('base64url')}A1!`;
+
+    let resolvedUserId: string | null = null;
+    const { data: createdAuth, error: createErr } = await adminAuth.createUser({
+      email: cleanEmail,
+      password: passwordToSet,
+      email_confirm: true,
+      user_metadata: params.adminFullName ? { full_name: params.adminFullName } : undefined,
+    });
+
+    if (createErr) {
+      // Fallback: check Auth user directory in case auth user exists without public.users row
+      if (typeof adminAuth.listUsers === 'function') {
+        const { data: listData } = await adminAuth.listUsers({ page: 1, perPage: 200 });
+        const matched = (listData?.users ?? []).find(
+          (u) => (u.email ?? '').toLowerCase() === cleanEmail,
+        );
+        if (matched?.id) {
+          resolvedUserId = matched.id;
+        }
+      }
+      if (!resolvedUserId) {
+        throw new ValidationError(`Could not create client admin user: ${createErr.message}`);
+      }
+    } else if (createdAuth.user?.id) {
+      resolvedUserId = createdAuth.user.id;
+    }
+
+    if (!resolvedUserId) {
+      throw new ValidationError('Failed to resolve newly created user identifier');
+    }
+
+    await client
+      .from('users')
+      .upsert(
+        {
+          id: resolvedUserId,
+          email: cleanEmail,
+          is_platform_admin: false,
+          is_active: true,
+        },
+        { onConflict: 'id' },
+      );
+
+    await client
+      .from('user_profiles')
+      .upsert(
+        {
+          id: resolvedUserId,
+          display_name: params.adminFullName ?? cleanEmail.split('@')[0] ?? 'Client Admin',
+          preferred_timezone: params.timezone,
+        },
+        { onConflict: 'id' },
+      );
+
+    let passwordResetSent = false;
+    if (!params.adminInitialPassword && typeof client.auth?.resetPasswordForEmail === 'function') {
+      try {
+        await client.auth.resetPasswordForEmail(cleanEmail);
+        passwordResetSent = true;
+      } catch {
+        passwordResetSent = false;
+      }
+    }
+
+    return { userId: resolvedUserId, passwordResetSent };
+  }
+
+  async registerClient(
+    supabase: TypedSupabaseClient,
+    authContext: AuthContext,
+    input: PlatformRegisterClientInput,
+  ): Promise<PlatformRegisterClientResultDto> {
+    const client = this.getClient(supabase);
+    const cleanSlug = input.slug.trim().toLowerCase();
+    const cleanAdminEmail = input.adminEmail.trim().toLowerCase();
+
+    const [{ data: existingOrg }, { data: plan }, { data: companyAdminRole }] = await Promise.all([
+      client.from('organizations').select('id').eq('slug', cleanSlug).maybeSingle(),
+      client
+        .from('subscription_plans')
+        .select('id, code, trial_days')
+        .eq('code', input.planCode)
+        .maybeSingle(),
+      client
+        .from('roles')
+        .select('id')
+        .eq('code', 'company_admin')
+        .is('organization_id', null)
+        .maybeSingle(),
+    ]);
+
+    if (existingOrg) {
+      throw new DuplicateError('Organization', 'slug');
+    }
+    if (!plan) {
+      throw new NotFoundError('SubscriptionPlan', input.planCode);
+    }
+    if (!companyAdminRole) {
+      throw new NotFoundError('Role', 'company_admin');
+    }
+
+    const win = computeSubscriptionWindow({
+      status: input.subscriptionStatus,
+      startsAt: input.startsAt,
+      endsAt: input.endsAt,
+      durationDays: input.durationDays,
+      defaultTrialDays: plan.trial_days,
+    });
+
+    const { userId: adminUserId, passwordResetSent } = await this.resolveOrCreateClientAdminUser(
+      client,
+      {
+        adminEmail: cleanAdminEmail,
+        adminFullName: input.adminFullName,
+        adminInitialPassword: input.adminInitialPassword,
+        timezone: input.timezone,
+      },
+    );
+
+    const nowIso = new Date().toISOString();
+    const { data: org, error: orgErr } = await client
+      .from('organizations')
+      .insert({
+        name: input.name.trim(),
+        slug: cleanSlug,
+        status: 'active',
+        is_active: true,
+        contact_email: input.contactEmail ?? cleanAdminEmail,
+        country_code: input.countryCode ?? null,
+        approved_at: nowIso,
+        approved_by: authContext.user.id,
+        created_by: authContext.user.id,
+      })
+      .select('id, name, slug')
+      .single();
+
+    if (orgErr || !org) {
+      throw new ValidationError(orgErr?.message ?? 'Failed to create client organization');
+    }
+
+    const [settingsRes, subRes, branchRes, memRes] = await Promise.all([
+      client.from('organization_settings').insert({
+        organization_id: org.id,
+        timezone: input.timezone,
+      }),
+      client.from('organization_subscriptions').insert({
+        organization_id: org.id,
+        plan_id: plan.id,
+        status: input.subscriptionStatus,
+        starts_at: win.startsAt.toISOString(),
+        trial_ends_at: win.trialEndsAt ? win.trialEndsAt.toISOString() : null,
+        ends_at: win.endsAt ? win.endsAt.toISOString() : null,
+        auto_suspend_on_expiry: input.autoSuspendOnExpiry,
+        max_employees_override: input.maxEmployeesOverride ?? null,
+        max_devices_override: input.maxDevicesOverride ?? null,
+        max_branches_override: input.maxBranchesOverride ?? null,
+        notes: input.notes ?? null,
+        updated_by: authContext.user.id,
+      }),
+      client.from('branches').insert({
+        organization_id: org.id,
+        name: 'Headquarters',
+        code: 'HQ',
+        timezone: input.timezone,
+        is_headquarters: true,
+        is_active: true,
+      }),
+      client.from('user_organization_memberships').insert({
+        organization_id: org.id,
+        user_id: adminUserId,
+        role_id: companyAdminRole.id,
+        branch_scope_mode: 'all',
+        status: 'active',
+        is_active: true,
+        joined_at: nowIso,
+      }),
+    ]);
+
+    const firstFailure = [settingsRes.error, subRes.error, branchRes.error, memRes.error].find(Boolean);
+    if (firstFailure) {
+      throw new ValidationError(firstFailure.message);
+    }
+
+    await client
+      .from('user_profiles')
+      .update({ default_organization_id: org.id })
+      .eq('id', adminUserId)
+      .is('default_organization_id', null);
+
+    await this.logPlatformAction(client, {
+      actor: authContext.user,
+      action: 'platform.client_registered',
+      targetOrganizationId: org.id,
+      targetEntityType: 'organization',
+      targetEntityId: org.id,
+      summary: `Registered client '${org.name}' (${org.slug}) on plan '${plan.code}'`,
+      metadata: {
+        planCode: plan.code,
+        subscriptionStatus: input.subscriptionStatus,
+        startsAt: win.startsAt.toISOString(),
+        endsAt: win.endsAt ? win.endsAt.toISOString() : null,
+        durationDays: win.durationDays,
+        adminUserId,
+        adminEmail: cleanAdminEmail,
+      },
+    });
+
+    return {
+      organizationId: org.id,
+      slug: org.slug,
+      name: org.name,
+      adminUserId,
+      adminEmail: cleanAdminEmail,
+      planCode: plan.code,
+      subscriptionStatus: input.subscriptionStatus,
+      startsAt: win.startsAt,
+      endsAt: win.endsAt,
+      trialEndsAt: win.trialEndsAt,
+      passwordResetSent,
+    };
+  }
+
+  async uploadClientDocument(
+    supabase: TypedSupabaseClient,
+    authContext: AuthContext,
+    organizationId: string,
+    input: UploadClientDocumentInput,
+  ): Promise<PlatformClientDocumentRecord> {
+    const client = this.getClient(supabase);
+    const [{ data: org }, { data: existingDoc }] = await Promise.all([
+      client.from('organizations').select('id, name').eq('id', organizationId).maybeSingle(),
+      client
+        .from('platform_client_documents')
+        .select('id, storage_bucket, storage_path')
+        .eq('organization_id', organizationId)
+        .eq('document_type', input.documentType)
+        .maybeSingle(),
+    ]);
+
+    if (!org) throw new NotFoundError('Organization', organizationId);
+
+    const uploaded = await uploadPdfToStorageBucket(client, {
+      bucket: 'platform-client-documents',
+      pathPrefix: `${organizationId}/${input.documentType}`,
+      fileName: input.fileName,
+      contentBase64: input.contentBase64,
+      previousBucket: existingDoc?.storage_bucket,
+      previousPath: existingDoc?.storage_path,
+    });
+
+    const nowIso = new Date().toISOString();
+    const payload = {
+      organization_id: organizationId,
+      document_type: input.documentType,
+      file_name: uploaded.safeFileName,
+      mime_type: 'application/pdf',
+      file_size_bytes: uploaded.sizeBytes,
+      storage_bucket: uploaded.bucket,
+      storage_path: uploaded.path,
+      uploaded_by: authContext.user.id,
+      uploaded_at: nowIso,
+    };
+
+    const { data: savedDoc, error: saveErr } = existingDoc
+      ? await client
+          .from('platform_client_documents')
+          .update(payload)
+          .eq('id', existingDoc.id)
+          .select('*')
+          .single()
+      : await client.from('platform_client_documents').insert(payload).select('*').single();
+
+    if (saveErr || !savedDoc) {
+      await removePdfFromStorageBucket(client, uploaded.bucket, uploaded.path);
+      throw new ValidationError(saveErr?.message ?? 'Failed to record client compliance document');
+    }
+
+    await this.logPlatformAction(client, {
+      actor: authContext.user,
+      action: 'platform.client_document_uploaded',
+      targetOrganizationId: organizationId,
+      targetEntityType: 'platform_client_document',
+      targetEntityId: savedDoc.id,
+      summary: `Uploaded ${input.documentType.toUpperCase()} PDF '${uploaded.safeFileName}' for '${org.name}'`,
+      metadata: {
+        documentType: input.documentType,
+        fileName: uploaded.safeFileName,
+        fileSizeBytes: uploaded.sizeBytes,
+      },
+    });
+
+    return {
+      id: savedDoc.id,
+      organizationId: savedDoc.organization_id,
+      documentType: savedDoc.document_type as PlatformClientDocumentType,
+      fileName: savedDoc.file_name,
+      mimeType: 'application/pdf',
+      fileSizeBytes: savedDoc.file_size_bytes,
+      uploadedAt: new Date(savedDoc.uploaded_at),
+    };
+  }
+
+  async downloadClientDocument(
+    supabase: TypedSupabaseClient,
+    authContext: AuthContext,
+    organizationId: string,
+    documentId: string,
+  ): Promise<{ buffer: Buffer; fileName: string; mimeType: 'application/pdf' }> {
+    const client = this.getClient(supabase);
+    const { data: doc, error } = await client
+      .from('platform_client_documents')
+      .select('*')
+      .eq('id', documentId)
+      .eq('organization_id', organizationId)
+      .maybeSingle();
+
+    if (error) throw new ValidationError(error.message);
+    if (!doc) throw new NotFoundError('PlatformClientDocument', documentId);
+
+    const buffer = await downloadPdfFromStorageBucket(client, {
+      bucket: doc.storage_bucket,
+      path: doc.storage_path,
+      resourceName: 'PlatformClientDocumentFile',
+      resourceId: documentId,
+    });
+
+    await this.logPlatformAction(client, {
+      actor: authContext.user,
+      action: 'platform.client_document_viewed',
+      targetOrganizationId: organizationId,
+      targetEntityType: 'platform_client_document',
+      targetEntityId: doc.id,
+      summary: `Viewed/downloaded ${doc.document_type.toUpperCase()} PDF '${doc.file_name}'`,
+      metadata: { documentType: doc.document_type, fileName: doc.file_name },
+    });
+
+    return {
+      buffer,
+      fileName: doc.file_name,
+      mimeType: 'application/pdf',
+    };
+  }
+
+  async listUsers(supabase: TypedSupabaseClient): Promise<PlatformUserDirectoryItemDto[]> {
+    const client = this.getClient(supabase);
+    const [usersRes, profilesRes, membershipsRes] = await Promise.all([
+      client
+        .from('users')
+        .select('id, email, is_platform_admin, is_active, created_at')
+        .order('created_at', { ascending: false })
+        .limit(300),
+      client.from('user_profiles').select('id, display_name, first_name, last_name'),
+      client
+        .from('user_organization_memberships')
+        .select(
+          'user_id, status, organizations(id, name, slug), roles(code, name)',
+        )
+        .limit(500),
+    ]);
+
+    if (usersRes.error) throw new ValidationError(usersRes.error.message);
+
+    const lastSignInById = new Map<string, Date | null>();
+    if (client.auth?.admin && typeof client.auth.admin.listUsers === 'function') {
+      try {
+        const { data: authUsersData } = await client.auth.admin.listUsers({
+          page: 1,
+          perPage: 300,
+        });
+        for (const authUser of authUsersData?.users ?? []) {
+          lastSignInById.set(
+            authUser.id,
+            authUser.last_sign_in_at ? new Date(authUser.last_sign_in_at) : null,
+          );
+        }
+      } catch {
+        // Non-fatal if auth.admin directory is unavailable
+      }
+    }
+
+    const profileMap = new Map(
+      (profilesRes.data ?? []).map((p) => {
+        const full = [p.first_name, p.last_name].filter(Boolean).join(' ').trim();
+        return [p.id, p.display_name || full || null];
+      }),
+    );
+
+    const membershipsByUser = new Map<string, PlatformUserDirectoryItemDto['memberships']>();
+    for (const row of membershipsRes.data ?? []) {
+      const m = row as unknown as {
+        user_id: string;
+        status: string;
+        organizations: { id: string; name: string; slug: string } | null;
+        roles: { code: string; name: string } | null;
+      };
+      if (!m.organizations) continue;
+      const list = membershipsByUser.get(m.user_id) ?? [];
+      list.push({
+        organizationId: m.organizations.id,
+        organizationName: m.organizations.name,
+        organizationSlug: m.organizations.slug,
+        roleCode: m.roles?.code ?? 'employee',
+        roleName: m.roles?.name ?? 'Employee',
+        status: m.status,
+      });
+      membershipsByUser.set(m.user_id, list);
+    }
+
+    return (usersRes.data ?? []).map((u) => ({
+      id: u.id,
+      email: u.email,
+      fullName: profileMap.get(u.id) ?? null,
+      isPlatformAdmin: u.is_platform_admin,
+      isActive: u.is_active,
+      createdAt: new Date(u.created_at),
+      lastSignInAt: lastSignInById.get(u.id) ?? null,
+      memberships: membershipsByUser.get(u.id) ?? [],
+    }));
+  }
+
+  async triggerUserPasswordReset(
+    supabase: TypedSupabaseClient,
+    authContext: AuthContext,
+    userId: string,
+  ): Promise<{ userId: string; email: string; sent: boolean }> {
+    const client = this.getClient(supabase);
+    const { data: user, error } = await client
+      .from('users')
+      .select('id, email')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (error) throw new ValidationError(error.message);
+    if (!user) throw new NotFoundError('User', userId);
+
+    if (!client.auth || typeof client.auth.resetPasswordForEmail !== 'function') {
+      throw new ValidationError('Auth password reset service is unavailable in this environment');
+    }
+
+    const { error: resetErr } = await client.auth.resetPasswordForEmail(user.email);
+    if (resetErr) {
+      throw new ValidationError(`Could not dispatch password reset email: ${resetErr.message}`);
+    }
+
+    await this.logPlatformAction(client, {
+      actor: authContext.user,
+      action: 'platform.user_password_reset_requested',
+      targetEntityType: 'user',
+      targetEntityId: user.id,
+      summary: `Triggered password reset email for '${user.email}'`,
+      metadata: { userId: user.id, email: user.email },
+    });
+
+    return { userId: user.id, email: user.email, sent: true };
   }
 }

@@ -24,9 +24,16 @@ import {
   type PaginationInput,
   type UpdateEmployeeDocumentInput,
   type UpdateEmployeeInput,
+  type UploadEmployeeDocumentPdfInput,
 } from '@timeos/validation';
 import { AuditService } from '../audit/audit.service';
+import {
+  downloadPdfFromStorageBucket,
+  removePdfFromStorageBucket,
+  uploadPdfToStorageBucket,
+} from '../common/storage/pdf-storage.helper';
 import { SubscriptionEnforcementService } from '../platform/subscription-enforcement.service';
+import { SupabaseService } from '../supabase/supabase.service';
 import { extractSpreadsheetEmployeeRows } from './spreadsheet-parser';
 
 export interface EmployeeListQuery extends PaginationInput {
@@ -92,7 +99,14 @@ export class EmployeesService {
   constructor(
     private readonly auditService: AuditService,
     @Optional() private readonly subscriptionEnforcement?: SubscriptionEnforcementService,
+    @Optional() private readonly supabaseService?: SupabaseService,
   ) {}
+
+  private getStorageClient(fallback: TypedSupabaseClient): TypedSupabaseClient {
+    return this.supabaseService?.hasAdminClient()
+      ? this.supabaseService.getAdminClient()
+      : fallback;
+  }
 
   private assertBranchAccess(authContext: AuthContext, branchId: string | null | undefined): void {
     const membership = authContext.activeMembership;
@@ -437,6 +451,10 @@ export class EmployeesService {
     title: string;
     document_number: string | null;
     storage_path: string | null;
+    storage_bucket?: string | null;
+    file_name?: string | null;
+    mime_type?: string | null;
+    file_size_bytes?: number | null;
     issued_on: string | null;
     expires_on: string | null;
     status: string;
@@ -452,6 +470,10 @@ export class EmployeesService {
       title: row.title,
       documentNumber: row.document_number,
       storagePath: row.storage_path,
+      storageBucket: row.storage_bucket ?? null,
+      fileName: row.file_name ?? null,
+      mimeType: row.mime_type ?? null,
+      fileSizeBytes: row.file_size_bytes ?? null,
       issuedOn: row.issued_on,
       expiresOn: row.expires_on,
       status: row.status as EmployeeDocumentStatus,
@@ -498,6 +520,19 @@ export class EmployeesService {
   ): Promise<EmployeeDocumentRecord> {
     const orgId = authContext.activeOrganizationId as string;
     await this.getEmployee(supabase, authContext, employeeId);
+    const storageClient = this.getStorageClient(supabase);
+
+    let uploaded:
+      | { bucket: string; path: string; safeFileName: string; sizeBytes: number }
+      | null = null;
+    if (input.pdfFile) {
+      uploaded = await uploadPdfToStorageBucket(storageClient, {
+        bucket: 'employee-documents',
+        pathPrefix: `${orgId}/${employeeId}`,
+        fileName: input.pdfFile.fileName,
+        contentBase64: input.pdfFile.contentBase64,
+      });
+    }
 
     const status = this.computeDocumentStatus(input.expiresOn);
     const { data, error } = await supabase
@@ -508,7 +543,11 @@ export class EmployeesService {
         document_type: input.documentType,
         title: input.title,
         document_number: input.documentNumber ?? null,
-        storage_path: input.storagePath ?? null,
+        storage_bucket: uploaded ? uploaded.bucket : 'employee-documents',
+        storage_path: uploaded ? uploaded.path : (input.storagePath ?? null),
+        file_name: uploaded ? uploaded.safeFileName : null,
+        mime_type: uploaded ? 'application/pdf' : null,
+        file_size_bytes: uploaded ? uploaded.sizeBytes : null,
         issued_on: input.issuedOn ?? null,
         expires_on: input.expiresOn ?? null,
         status,
@@ -518,6 +557,9 @@ export class EmployeesService {
       .single();
 
     if (error) {
+      if (uploaded) {
+        await removePdfFromStorageBucket(storageClient, uploaded.bucket, uploaded.path);
+      }
       throw new ValidationError(error.message);
     }
 
@@ -527,10 +569,136 @@ export class EmployeesService {
       action: 'employee_document.created',
       entityType: 'employee_document',
       entityId: data.id,
-      metadata: { employeeId, documentType: input.documentType, status },
+      metadata: {
+        employeeId,
+        documentType: input.documentType,
+        status,
+        hasPdf: Boolean(uploaded),
+      },
     });
 
     return this.mapDocumentRow(data);
+  }
+
+  async uploadDocumentFile(
+    supabase: TypedSupabaseClient,
+    authContext: AuthContext,
+    employeeId: string,
+    documentId: string,
+    input: UploadEmployeeDocumentPdfInput,
+  ): Promise<EmployeeDocumentRecord> {
+    const orgId = authContext.activeOrganizationId as string;
+    await this.getEmployee(supabase, authContext, employeeId);
+
+    const { data: existing, error: fetchErr } = await supabase
+      .from('employee_documents')
+      .select('*')
+      .eq('id', documentId)
+      .eq('employee_id', employeeId)
+      .eq('organization_id', orgId)
+      .maybeSingle();
+
+    if (fetchErr) throw new ValidationError(fetchErr.message);
+    if (!existing) throw new NotFoundError('EmployeeDocument', documentId);
+
+    const storageClient = this.getStorageClient(supabase);
+    const uploaded = await uploadPdfToStorageBucket(storageClient, {
+      bucket: 'employee-documents',
+      pathPrefix: `${orgId}/${employeeId}`,
+      fileName: input.fileName,
+      contentBase64: input.contentBase64,
+      previousBucket: existing.storage_bucket,
+      previousPath: existing.storage_path,
+    });
+
+    const { data: updated, error: updateErr } = await supabase
+      .from('employee_documents')
+      .update({
+        storage_bucket: uploaded.bucket,
+        storage_path: uploaded.path,
+        file_name: uploaded.safeFileName,
+        mime_type: 'application/pdf',
+        file_size_bytes: uploaded.sizeBytes,
+        uploaded_by: authContext.user.id,
+      })
+      .eq('id', documentId)
+      .eq('employee_id', employeeId)
+      .eq('organization_id', orgId)
+      .select('*')
+      .single();
+
+    if (updateErr || !updated) {
+      throw new ValidationError(updateErr?.message ?? 'Unable to save worker document PDF metadata');
+    }
+
+    await this.auditService.logAction(supabase, {
+      organizationId: orgId,
+      actorUserId: authContext.user.id,
+      action: 'employee_document.pdf_uploaded',
+      entityType: 'employee_document',
+      entityId: documentId,
+      metadata: {
+        employeeId,
+        documentType: updated.document_type,
+        fileName: uploaded.safeFileName,
+        fileSizeBytes: uploaded.sizeBytes,
+      },
+    });
+
+    return this.mapDocumentRow(updated);
+  }
+
+  async downloadDocumentFile(
+    supabase: TypedSupabaseClient,
+    authContext: AuthContext,
+    employeeId: string,
+    documentId: string,
+  ): Promise<{ buffer: Buffer; fileName: string; mimeType: 'application/pdf' }> {
+    const orgId = authContext.activeOrganizationId as string;
+    const isSelf = authContext.activeMembership?.employeeId === employeeId;
+
+    if (!isSelf) {
+      if (!authContext.permissions.includes('employees.read')) {
+        throw new ForbiddenError('Insufficient permissions to view employee documents');
+      }
+      await this.getEmployee(supabase, authContext, employeeId);
+    }
+
+    const { data: doc, error } = await supabase
+      .from('employee_documents')
+      .select('*')
+      .eq('id', documentId)
+      .eq('employee_id', employeeId)
+      .eq('organization_id', orgId)
+      .maybeSingle();
+
+    if (error) throw new ValidationError(error.message);
+    if (!doc || !doc.storage_path) {
+      throw new NotFoundError('EmployeeDocumentFile', documentId);
+    }
+
+    const storageClient = this.getStorageClient(supabase);
+    const buffer = await downloadPdfFromStorageBucket(storageClient, {
+      bucket: doc.storage_bucket || 'employee-documents',
+      path: doc.storage_path,
+      resourceName: 'EmployeeDocumentFile',
+      resourceId: documentId,
+    });
+
+    await this.auditService.logAction(supabase, {
+      organizationId: orgId,
+      actorUserId: authContext.user.id,
+      action: 'employee_document.pdf_viewed',
+      entityType: 'employee_document',
+      entityId: doc.id,
+      metadata: { employeeId, documentType: doc.document_type },
+    });
+
+    return {
+      buffer,
+      fileName: doc.file_name || `${doc.title}.pdf`,
+      mimeType: 'application/pdf',
+    };
   }
 
   async updateDocument(
@@ -589,6 +757,14 @@ export class EmployeesService {
     const orgId = authContext.activeOrganizationId as string;
     await this.getEmployee(supabase, authContext, employeeId);
 
+    const { data: existing } = await supabase
+      .from('employee_documents')
+      .select('storage_bucket, storage_path')
+      .eq('id', documentId)
+      .eq('employee_id', employeeId)
+      .eq('organization_id', orgId)
+      .maybeSingle();
+
     const { error } = await supabase
       .from('employee_documents')
       .delete()
@@ -597,6 +773,14 @@ export class EmployeesService {
       .eq('organization_id', orgId);
 
     if (error) throw new AppError(error.message, 'EMPLOYEE_DOCUMENT_DELETE_ERROR', 400);
+
+    if (existing?.storage_path) {
+      await removePdfFromStorageBucket(
+        this.getStorageClient(supabase),
+        existing.storage_bucket || 'employee-documents',
+        existing.storage_path,
+      );
+    }
 
     await this.auditService.logAction(supabase, {
       organizationId: orgId,

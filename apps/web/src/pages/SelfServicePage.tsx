@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CalendarClock, CheckCircle2, FileText, ListChecks, Plus, UserCircle2 } from 'lucide-react';
+import { CalendarClock, CheckCircle2, Download, Eye, FileText, ListChecks, Plus, UserCircle2 } from 'lucide-react';
 import type {
   AnnouncementRecord,
   AttendanceAdjustmentRecord,
   AttendanceDailySummaryRecord,
+  EmployeeDocumentRecord,
   HolidayRecord,
   LeaveBalanceRecord,
   LeaveRequestRecord,
@@ -26,8 +27,10 @@ import {
   TabsList,
   TabsTrigger,
 } from '@timeos/ui';
+import { PdfPreviewModal } from '@/components/common/PdfPreviewModal';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { timeosApi } from '@/lib/api';
+import { formatPdfSizeKb, triggerPdfBlobDownload } from '@/lib/pdf';
 import { useAuth } from '@/providers/auth-context';
 
 function currentMonthIso(): string {
@@ -94,6 +97,11 @@ export function SelfServicePage() {
   const [leaveRequests, setLeaveRequests] = useState<LeaveRequestRecord[]>([]);
   const [otRequests, setOtRequests] = useState<OvertimeRequestRecord[]>([]);
   const [disputes, setDisputes] = useState<AttendanceAdjustmentRecord[]>([]);
+  const [documents, setDocuments] = useState<EmployeeDocumentRecord[]>([]);
+  const [previewDoc, setPreviewDoc] = useState<{
+    doc: EmployeeDocumentRecord;
+    objectUrl: string;
+  } | null>(null);
 
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -134,7 +142,7 @@ export function SelfServicePage() {
 
       if (overview.linkedEmployeeId) {
         const empId = overview.linkedEmployeeId;
-        const [dailyRes, rosterRes, bals, lReqs, otReqs, adjRes] = await Promise.all([
+        const [dailyRes, rosterRes, bals, lReqs, otReqs, adjRes, empDocs] = await Promise.all([
           timeosApi.listDailyAttendance(accessToken, orgId, {
             employeeId: empId,
             startDate,
@@ -153,6 +161,9 @@ export function SelfServicePage() {
           timeosApi.listLeaveRequests(accessToken, orgId, { employeeId: empId }),
           timeosApi.listOvertimeRequests(accessToken, orgId, { employeeId: empId }),
           timeosApi.listAttendanceAdjustments(accessToken, orgId, { employeeId: empId }),
+          timeosApi
+            .listEmployeeDocuments(accessToken, orgId, empId)
+            .catch(() => [] as EmployeeDocumentRecord[]),
         ]);
         setDailyLogs(dailyRes.items);
         setSchedule(rosterRes?.entries ?? []);
@@ -160,6 +171,7 @@ export function SelfServicePage() {
         setLeaveRequests(lReqs);
         setOtRequests(otReqs);
         setDisputes(adjRes.items);
+        setDocuments(empDocs);
       } else {
         setDailyLogs([]);
         setSchedule([]);
@@ -167,6 +179,7 @@ export function SelfServicePage() {
         setLeaveRequests([]);
         setOtRequests([]);
         setDisputes([]);
+        setDocuments([]);
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load Employee Self-Service data');
@@ -174,6 +187,53 @@ export function SelfServicePage() {
       setLoading(false);
     }
   }, [accessToken, canRead, leaveTypeId, month, orgId]);
+
+  const closePdfPreview = useCallback(() => {
+    setPreviewDoc((prev) => {
+      if (prev?.objectUrl) URL.revokeObjectURL(prev.objectUrl);
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (previewDoc?.objectUrl) URL.revokeObjectURL(previewDoc.objectUrl);
+    };
+  }, [previewDoc]);
+
+  const handleViewMyDocument = async (doc: EmployeeDocumentRecord) => {
+    if (!accessToken || !orgId || !linkedEmployeeId) return;
+    try {
+      const { blob } = await timeosApi.fetchEmployeeDocumentBlob(
+        accessToken,
+        orgId,
+        linkedEmployeeId,
+        doc.id,
+        false,
+      );
+      closePdfPreview();
+      const objectUrl = URL.createObjectURL(blob);
+      setPreviewDoc({ doc, objectUrl });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to preview document PDF');
+    }
+  };
+
+  const handleDownloadMyDocument = async (doc: EmployeeDocumentRecord) => {
+    if (!accessToken || !orgId || !linkedEmployeeId) return;
+    try {
+      const { blob } = await timeosApi.fetchEmployeeDocumentBlob(
+        accessToken,
+        orgId,
+        linkedEmployeeId,
+        doc.id,
+        true,
+      );
+      triggerPdfBlobDownload(blob, doc.fileName || `${doc.title}.pdf`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to download document PDF');
+    }
+  };
 
   useEffect(() => {
     void loadEss();
@@ -339,6 +399,7 @@ export function SelfServicePage() {
           <TabsList>
             <TabsTrigger value="timesheet">Timesheet &amp; Shifts</TabsTrigger>
             <TabsTrigger value="leave">Leave &amp; Requests</TabsTrigger>
+            <TabsTrigger value="documents">My IDs &amp; Docs ({documents.length})</TabsTrigger>
             <TabsTrigger value="notices">Notices &amp; Holidays</TabsTrigger>
           </TabsList>
 
@@ -488,6 +549,73 @@ export function SelfServicePage() {
                 )}
               </GlassPanel>
             </div>
+          </TabsContent>
+
+          <TabsContent value="documents">
+            <GlassPanel
+              title="My Stored IDs & Compliance Documents"
+              description="National ID, Passport, Iqama, and Work Permit records stored securely by HR."
+            >
+              {documents.length === 0 ? (
+                <EmptyState
+                  icon={<FileText className="h-5 w-5" />}
+                  title="No personal documents stored"
+                  description="HR-uploaded ID PDFs and compliance certificates appear here for viewing."
+                />
+              ) : (
+                <div className="space-y-2 text-xs">
+                  {documents.map((doc) => {
+                    const sizeLabel = formatPdfSizeKb(doc.fileSizeBytes);
+                    return (
+                      <div
+                        key={doc.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/75 bg-white/60 px-3 py-2 dark:border-white/[0.08] dark:bg-slate-900/50"
+                      >
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {doc.title}
+                            </span>
+                            <Badge variant="outline">{doc.documentType}</Badge>
+                            <Badge variant={doc.status === 'valid' ? 'emerald' : 'amber'}>
+                              {doc.status}
+                            </Badge>
+                          </div>
+                          <p className="mt-0.5 font-mono text-[11px] text-slate-500">
+                            {doc.documentNumber ? `#${doc.documentNumber} · ` : ''}
+                            Expires: {doc.expiresOn ?? 'No expiry'}
+                            {doc.storagePath
+                              ? ` · PDF: ${doc.fileName ?? 'Stored PDF'}${sizeLabel ? ` (${sizeLabel})` : ''}`
+                              : ''}
+                          </p>
+                        </div>
+                        {doc.storagePath && (
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => void handleViewMyDocument(doc)}
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              View PDF
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => void handleDownloadMyDocument(doc)}
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </GlassPanel>
           </TabsContent>
 
           <TabsContent value="notices">
@@ -696,6 +824,15 @@ export function SelfServicePage() {
           </div>
         </div>
       </GlassModal>
+
+      <PdfPreviewModal
+        open={Boolean(previewDoc)}
+        title={previewDoc ? previewDoc.doc.title : ''}
+        fileName={previewDoc?.doc.fileName ?? `${previewDoc?.doc.title ?? 'document'}.pdf`}
+        objectUrl={previewDoc?.objectUrl ?? null}
+        onDownload={previewDoc ? () => void handleDownloadMyDocument(previewDoc.doc) : undefined}
+        onClose={closePdfPreview}
+      />
     </div>
   );
 }

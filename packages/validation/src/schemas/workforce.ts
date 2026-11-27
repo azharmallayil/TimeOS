@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { scheduleBlockSchema } from './attendance';
-import { paginationSchema } from './common';
+import { paginationSchema, pdfFilePayloadSchema } from './common';
 
 const isoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD date');
 const hhmmSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Expected HH:mm time');
@@ -13,11 +13,14 @@ export const createEmployeeDocumentSchema = z.object({
   storagePath: z.string().max(500).trim().nullable().optional(),
   issuedOn: isoDateSchema.nullable().optional(),
   expiresOn: isoDateSchema.nullable().optional(),
+  pdfFile: pdfFilePayloadSchema.nullable().optional(),
 });
 
 export const updateEmployeeDocumentSchema = createEmployeeDocumentSchema.partial().extend({
   status: z.enum(['valid', 'expiring_soon', 'expired', 'archived']).optional(),
 });
+
+export const uploadEmployeeDocumentPdfSchema = pdfFilePayloadSchema;
 
 export const bulkEmployeeRowSchema = z.object({
   employeeCode: z.string().min(1).max(50).trim(),
@@ -279,6 +282,7 @@ export const workforceListQuerySchema = paginationSchema.extend({
 
 export type CreateEmployeeDocumentInput = z.infer<typeof createEmployeeDocumentSchema>;
 export type UpdateEmployeeDocumentInput = z.infer<typeof updateEmployeeDocumentSchema>;
+export type UploadEmployeeDocumentPdfInput = z.infer<typeof uploadEmployeeDocumentPdfSchema>;
 export type BulkImportEmployeesInput = z.infer<typeof bulkImportEmployeesSchema>;
 export type CreateShiftTemplateInput = z.infer<typeof createShiftTemplateSchema>;
 export type CreateShiftPatternInput = z.infer<typeof createShiftPatternSchema>;

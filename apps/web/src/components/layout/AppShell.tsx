@@ -254,13 +254,17 @@ export function AppShell({ activePath, onNavigate, children }: AppShellProps) {
         }
       },
     })),
-    {
-      id: 'create-org',
-      label: 'New Organization',
-      description: 'Create an isolated tenant workspace',
-      icon: <Plus className="h-4 w-4" />,
-      onSelect: () => onNavigate('/onboarding'),
-    },
+    ...(authContext?.user?.isPlatformAdmin
+      ? [
+        {
+          id: 'register-client',
+          label: 'Register Client',
+          description: 'Open Platform Console onboarding',
+          icon: <Plus className="h-4 w-4" />,
+          onSelect: () => onNavigate('/platform'),
+        },
+      ]
+      : []),
   ];
 
   const branchDropdownItems = [

@@ -27,7 +27,7 @@ async function bootstrap() {
 
   // Security headers, explicit body size caps, and sliding-window throttling
   app.use(helmet());
-  app.useBodyParser('json', { limit: '4mb' });
+  app.useBodyParser('json', { limit: '10mb' });
   app.useBodyParser('urlencoded', { extended: true, limit: '1mb' });
   app.use(
     createApiRateLimitMiddleware({

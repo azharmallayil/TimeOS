@@ -29,13 +29,13 @@ function collectTsFiles(dir: string): string[] {
 describe('Phase 10 Production & Migration Security Audit', () => {
   const rootDir = findRepoRoot();
 
-  it('orders all 22 Supabase SQL migrations sequentially with balanced syntax and RLS hardening', () => {
+  it('orders all 24 Supabase SQL migrations sequentially with balanced syntax and RLS hardening', () => {
     const migrationsDir = join(rootDir, 'packages/database/supabase/migrations');
     const files = readdirSync(migrationsDir)
       .filter((name) => name.endsWith('.sql'))
       .sort();
 
-    expect(files.length).toBe(22);
+    expect(files.length).toBe(24);
     files.forEach((file, index) => {
       const expectedPrefix = `2026112500${String(index + 1).padStart(2, '0')}_`;
       expect(file.startsWith(expectedPrefix)).toBe(true);

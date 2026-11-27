@@ -253,6 +253,67 @@ function installAuthenticatedMocks(options?: { isPlatformAdmin?: boolean }) {
         { status: 200 },
       );
     }
+    if (url.includes('/api/v1/employees/emp-1/documents')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'emp-doc-1',
+            organizationId: orgAId,
+            employeeId: 'emp-1',
+            documentType: 'National ID / Passport',
+            title: 'National ID Copy',
+            documentNumber: '1092837465',
+            storagePath: `${orgAId}/emp-1/national-id.pdf`,
+            storageBucket: 'employee-documents',
+            fileName: 'national-id.pdf',
+            mimeType: 'application/pdf',
+            fileSizeBytes: 4096,
+            issuedOn: '2026-01-01',
+            expiresOn: '2030-01-01',
+            status: 'valid',
+            uploadedBy: 'u-1',
+            createdAt: '2026-11-25T10:00:00Z',
+            updatedAt: '2026-11-25T10:00:00Z',
+          },
+        ]),
+        { status: 200 },
+      );
+    }
+    if (url.includes('/api/v1/employees?') || url.endsWith('/api/v1/employees')) {
+      return new Response(
+        JSON.stringify({
+          items: [
+            {
+              id: 'emp-1',
+              organizationId: orgAId,
+              employeeCode: 'E1001',
+              firstName: 'Ada',
+              lastName: 'Lovelace',
+              email: 'ada@acme.test',
+              phone: '+966500000001',
+              status: 'active',
+              departmentId: null,
+              branchId: branchAId,
+              locationId: null,
+              costCenterId: null,
+              positionTitle: 'Lead Engineer',
+              managerId: null,
+              timezone: 'Asia/Riyadh',
+              hireDate: '2026-01-01',
+              terminationDate: null,
+              userId: 'u-1',
+              isActive: true,
+              createdAt: '2026-01-01T00:00:00Z',
+              updatedAt: '2026-01-01T00:00:00Z',
+            },
+          ],
+          total: 1,
+          page: 1,
+          limit: 50,
+        }),
+        { status: 200 },
+      );
+    }
     if (
       url.includes('/api/v1/employees') ||
       url.includes('/api/v1/audit-logs') ||
@@ -1126,8 +1187,22 @@ function installAuthenticatedMocks(options?: { isPlatformAdmin?: boolean }) {
             planCode: 'trial',
             planName: 'Trial',
             subscriptionStatus: 'trial',
+            startsAt: '2026-11-25T00:00:00Z',
             trialEndsAt: null,
-            endsAt: null,
+            endsAt: '2027-01-01T00:00:00Z',
+            durationDays: 37,
+            autoSuspendOnExpiry: true,
+            documents: [
+              {
+                id: 'doc-cr-1',
+                organizationId: orgBId,
+                documentType: 'cr',
+                fileName: 'pending-cr.pdf',
+                mimeType: 'application/pdf',
+                fileSizeBytes: 2048,
+                uploadedAt: '2026-11-25T01:00:00Z',
+              },
+            ],
             maxEmployees: 25,
             maxDevices: 3,
             maxBranches: 2,
@@ -1162,6 +1237,32 @@ function installAuthenticatedMocks(options?: { isPlatformAdmin?: boolean }) {
     }
     if (url.endsWith('/api/v1/platform/support-grants')) {
       return new Response(JSON.stringify([]), { status: 200 });
+    }
+    if (url.endsWith('/api/v1/platform/users')) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: 'user-client-1',
+            email: 'ops@pending.test',
+            fullName: 'Pending Admin',
+            isPlatformAdmin: false,
+            isActive: true,
+            createdAt: '2026-11-25T00:00:00Z',
+            lastSignInAt: null,
+            memberships: [
+              {
+                organizationId: orgBId,
+                organizationName: 'Pending Co',
+                organizationSlug: 'pending-co',
+                roleCode: 'company_admin',
+                roleName: 'Company Admin',
+                status: 'active',
+              },
+            ],
+          },
+        ]),
+        { status: 200 },
+      );
     }
     if (url.endsWith('/api/v1/organizations/current')) {
       return new Response(
@@ -1261,7 +1362,7 @@ describe('TimeOS Phase 2 Auth, RBAC & Multi-Tenant App Shell', () => {
     expect(localStorage.getItem('timeos-theme')).toBe('light');
   });
 
-  it('validates Sign In and supports Register / Reset tabs on LoginPage', async () => {
+  it('validates Sign In and restricts self-signup on LoginPage (Reset & Invite available)', async () => {
     vi.spyOn(supabaseLib, 'isSupabaseConfigured').mockReturnValue(true);
     vi.spyOn(supabaseLib, 'getSupabaseClient').mockReturnValue(null);
     const testRouter = createTimeOSRouter(createMemoryHistory({ initialEntries: ['/login'] }));
@@ -1271,9 +1372,9 @@ describe('TimeOS Phase 2 Auth, RBAC & Multi-Tenant App Shell', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sign In' }));
     expect(await screen.findByText('Invalid email address')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Register' }));
+    expect(screen.queryByRole('tab', { name: 'Register' })).not.toBeInTheDocument();
     expect(
-      await screen.findByRole('heading', { name: 'Create organization account' }),
+      screen.getByText(/provisioned solely through the TimeOS Platform Admin Console/i),
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('tab', { name: 'Reset' }));
@@ -1315,6 +1416,17 @@ describe('TimeOS Phase 2 Auth, RBAC & Multi-Tenant App Shell', () => {
     expect(await screen.findByRole('heading', { name: 'Employees' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Bulk Import' })).toBeInTheDocument();
 
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Employee' }));
+    expect(await screen.findByLabelText(/Attach Worker ID PDF/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Docs' }));
+    expect(await screen.findByText('National ID Copy')).toBeInTheDocument();
+    expect(screen.getByText(/PDF: national-id\.pdf \(4 KB\)/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /View PDF for National ID Copy/i })).toBeInTheDocument();
+    expect(screen.getByLabelText(/Attach PDF Document/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close modal' }));
+
     fireEvent.click(screen.getByRole('button', { name: 'Leave & Overtime' }));
     expect(
       await screen.findByRole('heading', { name: 'Leave, Overtime & Holidays' }),
@@ -1329,6 +1441,10 @@ describe('TimeOS Phase 2 Auth, RBAC & Multi-Tenant App Shell', () => {
     expect(
       await screen.findByRole('heading', { name: 'Employee Self-Service Portal' }),
     ).toBeInTheDocument();
+    const myDocsTab = await screen.findByRole('tab', { name: /My IDs & Docs/i });
+    fireEvent.mouseDown(myDocsTab);
+    fireEvent.click(myDocsTab);
+    expect(await screen.findByText('National ID Copy')).toBeInTheDocument();
     const noticesTab = await screen.findByRole('tab', { name: /Notices & Holidays/i });
     fireEvent.mouseDown(noticesTab);
     fireEvent.click(noticesTab);
@@ -1495,6 +1611,24 @@ describe('TimeOS Phase 2 Auth, RBAC & Multi-Tenant App Shell', () => {
     ).toBeInTheDocument();
     expect(await screen.findByText('Pending Co')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Manage Period' })).toBeInTheDocument();
+    expect(screen.getByText('pending-cr.pdf (2 KB)')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Register New Client/i }));
+    expect(
+      await screen.findByRole('heading', {
+        name: /Register New Client Organization & Compliance Vault/i,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText(/Commercial Registration \(CR\) \(PDF\)/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/VAT Certificate \(PDF\)/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/National Address \(PDF\)/i)).toBeInTheDocument();
+
+    const usersTab = await screen.findByRole('tab', { name: /Registered Users/i });
+    fireEvent.mouseDown(usersTab);
+    fireEvent.click(usersTab);
+    expect(await screen.findByText('ops@pending.test')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Send Password Reset/i })).toBeInTheDocument();
 
     const plansTab = await screen.findByRole('tab', { name: /Subscription Plans/i });
     fireEvent.mouseDown(plansTab);

@@ -10,6 +10,10 @@ export interface EmployeeDocumentRecord {
   title: string;
   documentNumber: string | null;
   storagePath: string | null;
+  storageBucket?: string | null;
+  fileName?: string | null;
+  mimeType?: string | null;
+  fileSizeBytes?: number | null;
   issuedOn: string | null;
   expiresOn: string | null;
   status: EmployeeDocumentStatus;

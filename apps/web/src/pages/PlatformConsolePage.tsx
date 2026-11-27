@@ -1,9 +1,14 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Activity,
+  CalendarClock,
   CheckCircle2,
   Crown,
   Database,
+  Download,
+  Eye,
+  FileText,
+  KeyRound,
   Layers,
   Lock,
   Play,
@@ -12,18 +17,26 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sliders,
+  Upload,
+  Users,
 } from 'lucide-react';
 import {
+  PLATFORM_CLIENT_DOCUMENT_LABELS,
   PLATFORM_PRIVACY_HEALTH_NOTICE,
   type OrganizationFeatures,
   type PlanBillingModel,
   type PlatformAuditLogRecord,
+  type PlatformClientDocumentRecord,
+  type PlatformClientDocumentType,
   type PlatformCustomerConfigViewDto,
   type PlatformSystemHealthDto,
   type PlatformTenantSummaryDto,
+  type PlatformUserDirectoryItemDto,
   type SubscriptionPlanRecord,
   type SupportAccessGrantRecord,
+  type TenantSubscriptionStatus,
 } from '@timeos/shared';
+import type { UploadClientDocumentInput } from '@timeos/validation';
 import {
   Badge,
   Button,
@@ -40,8 +53,10 @@ import {
   TabsList,
   TabsTrigger,
 } from '@timeos/ui';
+import { PdfPreviewModal } from '@/components/common/PdfPreviewModal';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { timeosApi } from '@/lib/api';
+import { formatPdfSizeKb, readPdfFileAsUploadPayload, triggerPdfBlobDownload } from '@/lib/pdf';
 import { useAuth } from '@/providers/auth-context';
 
 const MODULE_LABELS: Array<{ key: keyof Required<OrganizationFeatures>; label: string }> = [
@@ -57,12 +72,34 @@ const MODULE_LABELS: Array<{ key: keyof Required<OrganizationFeatures>; label: s
   { key: 'workforceIntelligence', label: 'Workforce Intelligence & AI' },
 ];
 
+const DOC_TYPES: PlatformClientDocumentType[] = ['cr', 'vat', 'national_address'];
+
+function slugifyClientName(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+}
+
+function formatSubscriptionCountdown(tenant: PlatformTenantSummaryDto): string {
+  const target = tenant.endsAt ?? tenant.trialEndsAt;
+  if (!target) return 'No expiration limit set';
+  const endMs = new Date(target).getTime();
+  const diffDays = Math.ceil((endMs - Date.now()) / 86_400_000);
+  const dateLabel = new Date(target).toLocaleDateString();
+  if (diffDays <= 0) return `Expired (${dateLabel})`;
+  return `Expires ${dateLabel} (${diffDays}d remaining)`;
+}
+
 export function PlatformConsolePage() {
   const { accessToken, authContext } = useAuth();
   const isPlatformAdmin = Boolean(authContext?.user?.isPlatformAdmin);
 
   const [tenants, setTenants] = useState<PlatformTenantSummaryDto[]>([]);
   const [plans, setPlans] = useState<SubscriptionPlanRecord[]>([]);
+  const [users, setUsers] = useState<PlatformUserDirectoryItemDto[]>([]);
   const [health, setHealth] = useState<PlatformSystemHealthDto | null>(null);
   const [auditLogs, setAuditLogs] = useState<PlatformAuditLogRecord[]>([]);
   const [grants, setGrants] = useState<SupportAccessGrantRecord[]>([]);
@@ -72,6 +109,42 @@ export function PlatformConsolePage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Admin-only new client registration state
+  const [showRegisterForm, setShowRegisterForm] = useState(false);
+  const [clientName, setClientName] = useState('');
+  const [clientSlug, setClientSlug] = useState('');
+  const [clientSlugEdited, setClientSlugEdited] = useState(false);
+  const [clientTimezone, setClientTimezone] = useState('Asia/Riyadh');
+  const [clientCountryCode, setClientCountryCode] = useState('SA');
+  const [clientContactEmail, setClientContactEmail] = useState('');
+  const [adminFullName, setAdminFullName] = useState('');
+  const [adminEmail, setAdminEmail] = useState('');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [clientPlanCode, setClientPlanCode] = useState('trial');
+  const [clientSubStatus, setClientSubStatus] = useState<'trial' | 'active'>('active');
+  const [clientDurationDays, setClientDurationDays] = useState('365');
+  const [clientEndsAtDate, setClientEndsAtDate] = useState('');
+  const [clientAutoSuspend, setClientAutoSuspend] = useState(true);
+  const [clientPdfFiles, setClientPdfFiles] = useState<
+    Partial<Record<PlatformClientDocumentType, File | null>>
+  >({});
+
+  // Per-tenant subscription period editor state
+  const [editingSubTenant, setEditingSubTenant] = useState<PlatformTenantSummaryDto | null>(null);
+  const [subEditPlanCode, setSubEditPlanCode] = useState('trial');
+  const [subEditStatus, setSubEditStatus] = useState<TenantSubscriptionStatus>('active');
+  const [subEditDurationDays, setSubEditDurationDays] = useState('30');
+  const [subEditEndsDate, setSubEditEndsDate] = useState('');
+  const [subEditAutoSuspend, setSubEditAutoSuspend] = useState(true);
+
+  // In-app PDF preview modal state
+  const [previewDoc, setPreviewDoc] = useState<{
+    organizationId: string;
+    organizationName: string;
+    doc: PlatformClientDocumentRecord;
+    objectUrl: string;
+  } | null>(null);
 
   // Plan builder state (configurable quotas & modules — zero hard-coded commercial pricing)
   const [planCode, setPlanCode] = useState('');
@@ -98,23 +171,42 @@ export function PlatformConsolePage() {
   const [cfgTimezone, setCfgTimezone] = useState('');
   const [cfgRetention, setCfgRetention] = useState('365');
 
+  const closePdfPreview = useCallback(() => {
+    setPreviewDoc((prev) => {
+      if (prev?.objectUrl) {
+        URL.revokeObjectURL(prev.objectUrl);
+      }
+      return null;
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (previewDoc?.objectUrl) {
+        URL.revokeObjectURL(previewDoc.objectUrl);
+      }
+    };
+  }, [previewDoc]);
+
   const loadConsole = useCallback(async () => {
     if (!accessToken || !isPlatformAdmin) return;
     setLoading(true);
     setErrorMsg(null);
     try {
-      const [tenantList, planList, healthStats, logsRes, grantList] = await Promise.all([
+      const [tenantList, planList, healthStats, logsRes, grantList, userList] = await Promise.all([
         timeosApi.listPlatformOrganizations(accessToken),
         timeosApi.listPlatformPlans(accessToken),
         timeosApi.getPlatformHealth(accessToken),
         timeosApi.listPlatformAuditLogs(accessToken, { page: 1, limit: 30 }),
         timeosApi.listPlatformSupportGrants(accessToken),
+        timeosApi.listPlatformUsers(accessToken).catch(() => [] as PlatformUserDirectoryItemDto[]),
       ]);
       setTenants(Array.isArray(tenantList) ? tenantList : []);
       setPlans(Array.isArray(planList) ? planList : []);
       setHealth(healthStats);
       setAuditLogs(Array.isArray(logsRes?.items) ? logsRes.items : []);
       setGrants(Array.isArray(grantList) ? grantList : []);
+      setUsers(Array.isArray(userList) ? userList : []);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load platform console');
     } finally {
@@ -131,8 +223,8 @@ export function PlatformConsolePage() {
       <div className="space-y-5">
         <PageHeader
           title="Platform Owner SaaS Console"
-          description="Multi-tenant subscription management, approvals, usage limits, and aggregate health telemetry."
-          phaseBadge="Phase 9 · Platform"
+          description="Multi-tenant subscription management, client registration, compliance documents, and aggregate health telemetry."
+          phaseBadge="Phase 11 · Platform"
         />
         <GlassPanel
           title="Restricted Platform Access"
@@ -150,6 +242,208 @@ export function PlatformConsolePage() {
       </div>
     );
   }
+
+  const handleRegisterClient = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!accessToken) return;
+    setBusyId('register-client');
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const endsIso = clientEndsAtDate
+        ? new Date(`${clientEndsAtDate}T23:59:59.000Z`).toISOString()
+        : undefined;
+      const durationNum =
+        !endsIso && Number(clientDurationDays) > 0 ? Number(clientDurationDays) : undefined;
+
+      // Read any attached compliance PDFs locally before creating the client so invalid files fail fast
+      const pendingUploads: UploadClientDocumentInput[] = [];
+      for (const docType of DOC_TYPES) {
+        const file = clientPdfFiles[docType];
+        if (file) {
+          pendingUploads.push({
+            ...(await readPdfFileAsUploadPayload(file)),
+            documentType: docType,
+          });
+        }
+      }
+
+      const created = await timeosApi.registerPlatformClient(accessToken, {
+        name: clientName.trim(),
+        slug: clientSlug.trim().toLowerCase(),
+        timezone: clientTimezone.trim() || 'UTC',
+        countryCode: clientCountryCode.trim().toUpperCase() || undefined,
+        contactEmail: clientContactEmail.trim() || undefined,
+        adminEmail: adminEmail.trim().toLowerCase(),
+        adminFullName: adminFullName.trim() || undefined,
+        adminInitialPassword: adminPassword.trim() || undefined,
+        planCode: clientPlanCode,
+        subscriptionStatus: clientSubStatus,
+        durationDays: durationNum,
+        endsAt: endsIso ?? null,
+        autoSuspendOnExpiry: clientAutoSuspend,
+      });
+
+      for (const uploadPayload of pendingUploads) {
+        await timeosApi.uploadPlatformClientDocument(
+          accessToken,
+          created.organizationId,
+          uploadPayload,
+        );
+      }
+
+      setClientName('');
+      setClientSlug('');
+      setClientSlugEdited(false);
+      setClientContactEmail('');
+      setAdminFullName('');
+      setAdminEmail('');
+      setAdminPassword('');
+      setClientPdfFiles({});
+      setClientEndsAtDate('');
+      setShowRegisterForm(false);
+      setNotice(
+        `Registered client '${created.name}' (${created.slug}) with admin ${created.adminEmail}${pendingUploads.length > 0 ? ` and ${pendingUploads.length} compliance PDF(s)` : ''}.`,
+      );
+      await loadConsole();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to register client');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const openSubscriptionEditor = (tenant: PlatformTenantSummaryDto) => {
+    setEditingSubTenant(tenant);
+    setSubEditPlanCode(tenant.planCode);
+    setSubEditStatus(tenant.subscriptionStatus);
+    setSubEditDurationDays(String(tenant.durationDays ?? 30));
+    const endSrc = tenant.endsAt ?? tenant.trialEndsAt;
+    setSubEditEndsDate(endSrc ? new Date(endSrc).toISOString().slice(0, 10) : '');
+    setSubEditAutoSuspend(tenant.autoSuspendOnExpiry ?? true);
+  };
+
+  const handleSaveSubscriptionPeriod = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!accessToken || !editingSubTenant) return;
+    setBusyId(`sub-${editingSubTenant.id}`);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const endsIso = subEditEndsDate
+        ? new Date(`${subEditEndsDate}T23:59:59.000Z`).toISOString()
+        : undefined;
+      const durationNum =
+        !endsIso && Number(subEditDurationDays) > 0 ? Number(subEditDurationDays) : undefined;
+
+      await timeosApi.updatePlatformTenantSubscription(accessToken, editingSubTenant.id, {
+        planCode: subEditPlanCode,
+        status: subEditStatus,
+        durationDays: durationNum,
+        endsAt: endsIso ?? null,
+        autoSuspendOnExpiry: subEditAutoSuspend,
+      });
+      setNotice(`Updated subscription period and lifecycle for '${editingSubTenant.name}'.`);
+      setEditingSubTenant(null);
+      await loadConsole();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update subscription period');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleQuickUploadDocument = async (
+    orgId: string,
+    docType: PlatformClientDocumentType,
+    e: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !accessToken) return;
+    setBusyId(`doc-${orgId}-${docType}`);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const payload = {
+        ...(await readPdfFileAsUploadPayload(file)),
+        documentType: docType,
+      };
+      const saved = await timeosApi.uploadPlatformClientDocument(accessToken, orgId, payload);
+      setNotice(`Uploaded ${PLATFORM_CLIENT_DOCUMENT_LABELS[docType]}: ${saved.fileName}`);
+      await loadConsole();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'PDF upload failed');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleViewDocument = async (
+    tenant: PlatformTenantSummaryDto,
+    doc: PlatformClientDocumentRecord,
+  ) => {
+    if (!accessToken) return;
+    setBusyId(`view-${doc.id}`);
+    setErrorMsg(null);
+    try {
+      const { blob } = await timeosApi.fetchPlatformClientDocumentBlob(
+        accessToken,
+        tenant.id,
+        doc.id,
+        false,
+      );
+      closePdfPreview();
+      const objectUrl = URL.createObjectURL(blob);
+      setPreviewDoc({
+        organizationId: tenant.id,
+        organizationName: tenant.name,
+        doc,
+        objectUrl,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to preview PDF');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDownloadDocument = async (
+    organizationId: string,
+    doc: PlatformClientDocumentRecord,
+  ) => {
+    if (!accessToken) return;
+    setBusyId(`dl-${doc.id}`);
+    setErrorMsg(null);
+    try {
+      const { blob } = await timeosApi.fetchPlatformClientDocumentBlob(
+        accessToken,
+        organizationId,
+        doc.id,
+        true,
+      );
+      triggerPdfBlobDownload(blob, doc.fileName);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to download PDF');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleTriggerUserPasswordReset = async (user: PlatformUserDirectoryItemDto) => {
+    if (!accessToken) return;
+    setBusyId(`reset-${user.id}`);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const res = await timeosApi.triggerPlatformUserPasswordReset(accessToken, user.id);
+      setNotice(`Dispatched password recovery email to ${res.email}.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to dispatch password reset');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const handleApprove = async (orgId: string, defaultPlanCode: string) => {
     if (!accessToken) return;
@@ -311,13 +605,23 @@ export function PlatformConsolePage() {
     <div className="space-y-5">
       <PageHeader
         title="Platform Owner SaaS Console"
-        description="Approve tenant registrations, configure subscription limits and modules, monitor aggregate usage & health, and audit authorized support."
-        phaseBadge="Phase 9 · SaaS Governance"
+        description="Register clients, manage subscription time periods and automatic expiry suspension, inspect CR/VAT/National Address compliance PDFs, and govern platform health."
+        phaseBadge="Phase 11 · SaaS Governance"
         actions={
-          <Button size="sm" variant="outline" onClick={() => void loadConsole()}>
-            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
-            Refresh
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => setShowRegisterForm((prev) => !prev)}
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              {showRegisterForm ? 'Hide Registration' : 'Register New Client'}
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => void loadConsole()}>
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              Refresh
+            </Button>
+          </div>
         }
       />
 
@@ -339,133 +643,625 @@ export function PlatformConsolePage() {
         </div>
       )}
 
+      {showRegisterForm && (
+        <GlassPanel
+          title="Register New Client Organization & Compliance Vault"
+          description="Only platform administrators can onboard clients. Configure initial subscription time period, primary administrator credentials, and upload CR, VAT, and National Address PDFs."
+        >
+          <form onSubmit={handleRegisterClient} className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="space-y-1">
+                <Label htmlFor="reg-client-name">Client Organization Name</Label>
+                <Input
+                  id="reg-client-name"
+                  value={clientName}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setClientName(val);
+                    if (!clientSlugEdited) {
+                      setClientSlug(slugifyClientName(val));
+                    }
+                  }}
+                  placeholder="Acme Logistics LLC"
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="reg-client-slug">Workspace Slug</Label>
+                <Input
+                  id="reg-client-slug"
+                  value={clientSlug}
+                  onChange={(e) => {
+                    setClientSlugEdited(true);
+                    setClientSlug(e.target.value);
+                  }}
+                  placeholder="acme-logistics"
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="reg-client-tz">Timezone</Label>
+                <Input
+                  id="reg-client-tz"
+                  value={clientTimezone}
+                  onChange={(e) => setClientTimezone(e.target.value)}
+                  placeholder="Asia/Riyadh"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="reg-client-country">Country Code</Label>
+                <Input
+                  id="reg-client-country"
+                  value={clientCountryCode}
+                  onChange={(e) => setClientCountryCode(e.target.value)}
+                  placeholder="SA"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="space-y-1">
+                <Label htmlFor="reg-admin-name">Primary Admin Full Name</Label>
+                <Input
+                  id="reg-admin-name"
+                  value={adminFullName}
+                  onChange={(e) => setAdminFullName(e.target.value)}
+                  placeholder="Amina Al-Harbi"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="reg-admin-email">Primary Admin Email</Label>
+                <Input
+                  id="reg-admin-email"
+                  type="email"
+                  value={adminEmail}
+                  onChange={(e) => setAdminEmail(e.target.value)}
+                  placeholder="owner@client.example"
+                  required
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="reg-admin-pass">Initial Password (Optional)</Label>
+                <Input
+                  id="reg-admin-pass"
+                  type="password"
+                  value={adminPassword}
+                  onChange={(e) => setAdminPassword(e.target.value)}
+                  placeholder="Leave blank to email setup link"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="reg-contact-email">Billing / Compliance Email</Label>
+                <Input
+                  id="reg-contact-email"
+                  type="email"
+                  value={clientContactEmail}
+                  onChange={(e) => setClientContactEmail(e.target.value)}
+                  placeholder="compliance@client.example"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="space-y-1">
+                <Label htmlFor="reg-plan">Subscription Plan</Label>
+                <select
+                  id="reg-plan"
+                  value={clientPlanCode}
+                  onChange={(e) => setClientPlanCode(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200/90 bg-white/80 px-3 text-xs dark:border-white/10 dark:bg-slate-900/80"
+                >
+                  {(plans.length > 0
+                    ? plans
+                    : [{ id: 'default-trial', code: 'trial', name: 'Trial' }]
+                  ).map((p) => (
+                    <option key={p.id} value={p.code}>
+                      {p.name} ({p.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="reg-sub-status">Initial Subscription State</Label>
+                <select
+                  id="reg-sub-status"
+                  value={clientSubStatus}
+                  onChange={(e) => setClientSubStatus(e.target.value as 'trial' | 'active')}
+                  className="h-9 w-full rounded-xl border border-slate-200/90 bg-white/80 px-3 text-xs dark:border-white/10 dark:bg-slate-900/80"
+                >
+                  <option value="active">Active Subscription</option>
+                  <option value="trial">Trial Evaluation</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="reg-duration-days">Subscription Time Period (Days)</Label>
+                <Input
+                  id="reg-duration-days"
+                  type="number"
+                  min={1}
+                  max={3650}
+                  value={clientDurationDays}
+                  onChange={(e) => {
+                    setClientDurationDays(e.target.value);
+                    setClientEndsAtDate('');
+                  }}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="reg-ends-date">Or Explicit End Date</Label>
+                <Input
+                  id="reg-ends-date"
+                  type="date"
+                  value={clientEndsAtDate}
+                  onChange={(e) => setClientEndsAtDate(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-medium text-slate-500">Quick period:</span>
+              {[
+                { label: '14 Days', days: '14' },
+                { label: '30 Days', days: '30' },
+                { label: '90 Days', days: '90' },
+                { label: '1 Year (365d)', days: '365' },
+              ].map((preset) => (
+                <Button
+                  key={preset.days}
+                  type="button"
+                  size="sm"
+                  variant={clientDurationDays === preset.days && !clientEndsAtDate ? 'secondary' : 'outline'}
+                  onClick={() => {
+                    setClientDurationDays(preset.days);
+                    setClientEndsAtDate('');
+                  }}
+                >
+                  {preset.label}
+                </Button>
+              ))}
+              <label className="ml-auto flex items-center gap-1.5 text-[11px] text-slate-700 dark:text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={clientAutoSuspend}
+                  onChange={(e) => setClientAutoSuspend(e.target.checked)}
+                />
+                Automatically suspend client when time period expires
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200/80 bg-white/55 p-3 dark:border-white/10 dark:bg-slate-900/40 md:grid-cols-3">
+              {DOC_TYPES.map((docType) => {
+                const picked = clientPdfFiles[docType];
+                return (
+                  <div key={docType} className="space-y-1.5">
+                    <Label htmlFor={`reg-pdf-${docType}`}>
+                      {PLATFORM_CLIENT_DOCUMENT_LABELS[docType]} (PDF)
+                    </Label>
+                    <input
+                      id={`reg-pdf-${docType}`}
+                      type="file"
+                      accept="application/pdf,.pdf"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] ?? null;
+                        setClientPdfFiles((prev) => ({ ...prev, [docType]: file }));
+                      }}
+                      className="block w-full text-[11px] text-slate-600 file:mr-2 file:rounded-lg file:border-0 file:bg-brand-600 file:px-2.5 file:py-1 file:text-[11px] file:font-medium file:text-white dark:text-slate-300"
+                    />
+                    {picked && (
+                      <p className="truncate font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
+                        Attached: {picked.name} ({Math.max(1, Math.round(picked.size / 1024))} KB)
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setShowRegisterForm(false)}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={busyId !== null}>
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                {busyId === 'register-client'
+                  ? 'Registering Client...'
+                  : 'Create Client & Upload Documents'}
+              </Button>
+            </div>
+          </form>
+        </GlassPanel>
+      )}
+
       {loading && tenants.length === 0 ? (
         <LoadingState label="Loading platform governance console..." />
       ) : (
         <Tabs defaultValue="tenants" className="space-y-4">
           <TabsList>
-            <TabsTrigger value="tenants">Tenants &amp; Approvals ({tenants.length})</TabsTrigger>
+            <TabsTrigger value="tenants">Clients &amp; Subscriptions ({tenants.length})</TabsTrigger>
+            <TabsTrigger value="users">Registered Users ({users.length})</TabsTrigger>
             <TabsTrigger value="plans">Subscription Plans ({plans.length})</TabsTrigger>
             <TabsTrigger value="health">System Health</TabsTrigger>
             <TabsTrigger value="support">Support &amp; Platform Audit</TabsTrigger>
           </TabsList>
 
-          {/* TAB 1: TENANTS, APPROVALS, LIMITS & SUSPENSION */}
+          {/* TAB 1: CLIENTS, SUBSCRIPTION PERIODS & COMPLIANCE DOCUMENTS */}
           <TabsContent value="tenants" className="space-y-4">
             <GlassPanel
-              title="Tenant Organizations & Quota Enforcement"
-              description="Backend guards strictly block API & x-api-key calls on suspended, expired, or pending organizations and enforce employee/device/branch quotas."
+              title="Client Organizations, Time Periods & Compliance Vault"
+              description="Clients whose subscription time period expires are automatically suspended across API & device endpoints until renewed."
             >
               {tenants.length === 0 ? (
                 <EmptyState
                   icon={<Crown className="h-5 w-5" />}
                   title="No customer organizations yet"
-                  description="Organizations registered on the platform appear here for approval and lifecycle governance."
+                  description="Use 'Register New Client' above to onboard your first client organization and compliance documents."
                 />
               ) : (
                 <div className="space-y-3 text-xs">
-                  {tenants.map((t) => (
-                    <div
-                      key={t.id}
-                      className="rounded-xl border border-slate-200/80 bg-white/65 p-3.5 dark:border-white/10 dark:bg-slate-900/50"
-                    >
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                              {t.name}
-                            </span>
-                            <span className="font-mono text-[11px] text-slate-500">
-                              @{t.slug}
-                            </span>
-                            <Badge
-                              variant={
-                                t.status === 'active'
-                                  ? 'emerald'
-                                  : t.status === 'pending_approval'
-                                    ? 'amber'
-                                    : 'red'
-                              }
-                            >
-                              {t.status}
-                            </Badge>
-                            <Badge variant="teal">
-                              {t.planName} ({t.subscriptionStatus})
-                            </Badge>
-                            {t.hasActiveSupportGrant && (
-                              <Badge variant="amber">Support Authorized</Badge>
+                  {tenants.map((t) => {
+                    const docsByType = new Map(
+                      (t.documents ?? []).map((d) => [d.documentType, d] as const),
+                    );
+                    const isExpired =
+                      t.subscriptionStatus === 'expired' ||
+                      Boolean(
+                        (t.endsAt ?? t.trialEndsAt) &&
+                          new Date(t.endsAt ?? t.trialEndsAt ?? '').getTime() <= Date.now(),
+                      );
+
+                    return (
+                      <div
+                        key={t.id}
+                        className="space-y-3 rounded-xl border border-slate-200/80 bg-white/65 p-3.5 dark:border-white/10 dark:bg-slate-900/50"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                                {t.name}
+                              </span>
+                              <span className="font-mono text-[11px] text-slate-500">
+                                @{t.slug}
+                              </span>
+                              <Badge
+                                variant={
+                                  t.status === 'active'
+                                    ? 'emerald'
+                                    : t.status === 'pending_approval'
+                                      ? 'amber'
+                                      : 'red'
+                                }
+                              >
+                                {t.status}
+                              </Badge>
+                              <Badge variant={isExpired ? 'red' : 'teal'}>
+                                {t.planName} ({t.subscriptionStatus})
+                              </Badge>
+                              {t.hasActiveSupportGrant && (
+                                <Badge variant="amber">Support Authorized</Badge>
+                              )}
+                            </div>
+
+                            <p className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600 dark:text-slate-300">
+                              <CalendarClock className="h-3.5 w-3.5 text-brand-500" />
+                              <span>
+                                {t.startsAt
+                                  ? `Started ${new Date(t.startsAt).toLocaleDateString()} · `
+                                  : ''}
+                                {formatSubscriptionCountdown(t)}
+                              </span>
+                              <span className="text-slate-400">
+                                · Auto-suspend: {t.autoSuspendOnExpiry === false ? 'Off' : 'On'}
+                              </span>
+                            </p>
+
+                            <p className="text-[11px] text-slate-500">
+                              Usage: Employees {t.usage.activeEmployees}/{t.maxEmployees} · Devices{' '}
+                              {t.usage.activeDevices}/{t.maxDevices} · Branches{' '}
+                              {t.usage.activeBranches}/{t.maxBranches} · Active Members{' '}
+                              {t.usage.activeMemberships}
+                              {t.contactEmail ? ` · Contact: ${t.contactEmail}` : ''}
+                            </p>
+
+                            {t.suspensionReason && (
+                              <p className="text-[11px] text-rose-600 dark:text-rose-400">
+                                Suspension reason: {t.suspensionReason}
+                              </p>
                             )}
                           </div>
-                          <p className="text-[11px] text-slate-500">
-                            Usage: Employees {t.usage.activeEmployees}/{t.maxEmployees} · Devices{' '}
-                            {t.usage.activeDevices}/{t.maxDevices} · Branches{' '}
-                            {t.usage.activeBranches}/{t.maxBranches} · Active Members{' '}
-                            {t.usage.activeMemberships}
-                          </p>
-                          {t.suspensionReason && (
-                            <p className="text-[11px] text-rose-600 dark:text-rose-400">
-                              Suspension reason: {t.suspensionReason}
-                            </p>
-                          )}
-                        </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {t.status === 'pending_approval' && (
-                            <Button
-                              size="sm"
-                              disabled={busyId !== null}
-                              onClick={() => void handleApprove(t.id, t.planCode)}
-                            >
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              Approve
-                            </Button>
-                          )}
-                          {t.status === 'active' && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {t.status === 'pending_approval' && (
+                              <Button
+                                size="sm"
+                                disabled={busyId !== null}
+                                onClick={() => void handleApprove(t.id, t.planCode)}
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5" />
+                                Approve
+                              </Button>
+                            )}
+                            {t.status === 'active' && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={busyId !== null}
+                                onClick={() => void handleSuspend(t.id)}
+                              >
+                                <ShieldAlert className="h-3.5 w-3.5" />
+                                Suspend
+                              </Button>
+                            )}
+                            {t.status === 'suspended' && (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                disabled={busyId !== null}
+                                onClick={() => void handleReactivate(t.id)}
+                              >
+                                <Play className="h-3.5 w-3.5" />
+                                Reactivate
+                              </Button>
+                            )}
                             <Button
                               size="sm"
                               variant="outline"
                               disabled={busyId !== null}
-                              onClick={() => void handleSuspend(t.id)}
+                              onClick={() => openSubscriptionEditor(t)}
                             >
-                              <ShieldAlert className="h-3.5 w-3.5" />
-                              Suspend
+                              <CalendarClock className="h-3.5 w-3.5" />
+                              Manage Period
                             </Button>
-                          )}
-                          {t.status === 'suspended' && (
                             <Button
                               size="sm"
-                              variant="secondary"
+                              variant="ghost"
                               disabled={busyId !== null}
-                              onClick={() => void handleReactivate(t.id)}
+                              onClick={() => void handleSnapshot(t.id)}
                             >
-                              <Play className="h-3.5 w-3.5" />
-                              Reactivate
+                              Snapshot Usage
                             </Button>
-                          )}
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            disabled={busyId !== null}
-                            onClick={() => void handleSnapshot(t.id)}
-                          >
-                            Snapshot Usage
-                          </Button>
-                          {plans.length > 0 && (
-                            <select
-                              aria-label={`Plan for ${t.name}`}
-                              value={t.planCode}
-                              onChange={(e) => void handleAssignPlan(t.id, e.target.value)}
-                              className="h-8 rounded-lg border border-slate-200 bg-white/80 px-2 text-[11px] dark:border-white/10 dark:bg-slate-900"
-                            >
-                              {plans.map((p) => (
-                                <option key={p.id} value={p.code}>
-                                  Plan: {p.name}
-                                </option>
-                              ))}
-                            </select>
-                          )}
+                            {plans.length > 0 && (
+                              <select
+                                aria-label={`Plan for ${t.name}`}
+                                value={t.planCode}
+                                onChange={(e) => void handleAssignPlan(t.id, e.target.value)}
+                                className="h-8 rounded-lg border border-slate-200 bg-white/80 px-2 text-[11px] dark:border-white/10 dark:bg-slate-900"
+                              >
+                                {plans.map((p) => (
+                                  <option key={p.id} value={p.code}>
+                                    Plan: {p.name}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </div>
                         </div>
+
+                        {/* Compliance PDFs bar for CR, VAT, and National Address */}
+                        <div className="grid grid-cols-1 gap-2 rounded-xl border border-slate-200/70 bg-white/50 p-2.5 dark:border-white/10 dark:bg-slate-950/30 md:grid-cols-3">
+                          {DOC_TYPES.map((docType) => {
+                            const doc = docsByType.get(docType);
+                            const inputId = `upload-${t.id}-${docType}`;
+                            return (
+                              <div
+                                key={docType}
+                                className="flex items-center justify-between gap-2 rounded-lg border border-slate-200/70 bg-white/75 px-2.5 py-2 dark:border-white/10 dark:bg-slate-900/60"
+                              >
+                                <div className="min-w-0">
+                                  <p className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-100">
+                                    <FileText className="h-3.5 w-3.5 shrink-0 text-brand-500" />
+                                    <span className="truncate">
+                                      {PLATFORM_CLIENT_DOCUMENT_LABELS[docType]}
+                                    </span>
+                                  </p>
+                                  <p className="truncate text-[10px] text-slate-500">
+                                    {doc
+                                      ? `${doc.fileName} (${formatPdfSizeKb(doc.fileSizeBytes) ?? 'PDF'})`
+                                      : 'Not uploaded'}
+                                  </p>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  {doc && (
+                                    <>
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="secondary"
+                                        aria-label={`View ${PLATFORM_CLIENT_DOCUMENT_LABELS[docType]} for ${t.name}`}
+                                        disabled={busyId !== null}
+                                        onClick={() => void handleViewDocument(t, doc)}
+                                      >
+                                        <Eye className="h-3.5 w-3.5" />
+                                        View
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="ghost"
+                                        aria-label={`Download ${PLATFORM_CLIENT_DOCUMENT_LABELS[docType]} for ${t.name}`}
+                                        disabled={busyId !== null}
+                                        onClick={() => void handleDownloadDocument(t.id, doc)}
+                                      >
+                                        <Download className="h-3.5 w-3.5" />
+                                      </Button>
+                                    </>
+                                  )}
+                                  <label
+                                    htmlFor={inputId}
+                                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200/90 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+                                  >
+                                    <Upload className="h-3 w-3" />
+                                    {doc ? 'Replace' : 'Upload'}
+                                  </label>
+                                  <input
+                                    id={inputId}
+                                    type="file"
+                                    accept="application/pdf,.pdf"
+                                    className="sr-only"
+                                    onChange={(e) => void handleQuickUploadDocument(t.id, docType, e)}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {editingSubTenant?.id === t.id && (
+                          <form
+                            onSubmit={handleSaveSubscriptionPeriod}
+                            className="space-y-3 rounded-xl border border-brand-500/30 bg-brand-500/5 p-3"
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="font-semibold text-slate-900 dark:text-white">
+                                Edit Subscription Time Period · {t.name}
+                              </span>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => setEditingSubTenant(null)}
+                              >
+                                Close
+                              </Button>
+                            </div>
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                              <div className="space-y-1">
+                                <Label htmlFor={`edit-plan-${t.id}`}>Plan</Label>
+                                <select
+                                  id={`edit-plan-${t.id}`}
+                                  value={subEditPlanCode}
+                                  onChange={(e) => setSubEditPlanCode(e.target.value)}
+                                  className="h-9 w-full rounded-xl border border-slate-200/90 bg-white/80 px-3 text-xs dark:border-white/10 dark:bg-slate-900/80"
+                                >
+                                  {plans.map((p) => (
+                                    <option key={p.id} value={p.code}>
+                                      {p.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <div className="space-y-1">
+                                <Label htmlFor={`edit-status-${t.id}`}>Status</Label>
+                                <select
+                                  id={`edit-status-${t.id}`}
+                                  value={subEditStatus}
+                                  onChange={(e) =>
+                                    setSubEditStatus(e.target.value as TenantSubscriptionStatus)
+                                  }
+                                  className="h-9 w-full rounded-xl border border-slate-200/90 bg-white/80 px-3 text-xs dark:border-white/10 dark:bg-slate-900/80"
+                                >
+                                  <option value="active">Active</option>
+                                  <option value="trial">Trial</option>
+                                  <option value="suspended">Suspended</option>
+                                  <option value="expired">Expired</option>
+                                  <option value="cancelled">Cancelled</option>
+                                </select>
+                              </div>
+                              <div className="space-y-1">
+                                <Label htmlFor={`edit-days-${t.id}`}>Duration (Days from Now)</Label>
+                                <Input
+                                  id={`edit-days-${t.id}`}
+                                  type="number"
+                                  min={1}
+                                  max={3650}
+                                  value={subEditDurationDays}
+                                  onChange={(e) => {
+                                    setSubEditDurationDays(e.target.value);
+                                    setSubEditEndsDate('');
+                                  }}
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <Label htmlFor={`edit-end-${t.id}`}>Or Explicit End Date</Label>
+                                <Input
+                                  id={`edit-end-${t.id}`}
+                                  type="date"
+                                  value={subEditEndsDate}
+                                  onChange={(e) => setSubEditEndsDate(e.target.value)}
+                                />
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <label className="flex items-center gap-1.5 text-[11px]">
+                                <input
+                                  type="checkbox"
+                                  checked={subEditAutoSuspend}
+                                  onChange={(e) => setSubEditAutoSuspend(e.target.checked)}
+                                />
+                                Automatically suspend client when subscription ends
+                              </label>
+                              <Button type="submit" size="sm" disabled={busyId !== null}>
+                                Save Period &amp; Status
+                              </Button>
+                            </div>
+                          </form>
+                        )}
                       </div>
+                    );
+                  })}
+                </div>
+              )}
+            </GlassPanel>
+          </TabsContent>
+
+          {/* TAB 2: REGISTERED USERS DIRECTORY (NON-SECRET METADATA + PASSWORD RESET) */}
+          <TabsContent value="users" className="space-y-4">
+            <GlassPanel
+              title={`Registered Platform & Client Users (${users.length})`}
+              description="User accounts, organization roles, and secure password reset dispatch. For security, plaintext passwords are never stored or displayed."
+            >
+              {users.length === 0 ? (
+                <EmptyState
+                  icon={<Users className="h-5 w-5" />}
+                  title="No registered users returned"
+                  description="Provisioned users and client administrators appear here once accounts exist."
+                />
+              ) : (
+                <div className="space-y-2.5 text-xs">
+                  {users.map((u) => (
+                    <div
+                      key={u.id}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200/80 bg-white/65 p-3 dark:border-white/10 dark:bg-slate-900/50"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-slate-900 dark:text-white">
+                            {u.fullName ?? u.email}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-500">{u.email}</span>
+                          {u.isPlatformAdmin && <Badge variant="amber">Platform Admin</Badge>}
+                          <Badge variant={u.isActive ? 'emerald' : 'red'}>
+                            {u.isActive ? 'active' : 'disabled'}
+                          </Badge>
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          {u.memberships.length > 0
+                            ? u.memberships
+                                .map(
+                                  (m) =>
+                                    `${m.organizationName} (@${m.organizationSlug}: ${m.roleCode})`,
+                                )
+                                .join(' · ')
+                            : 'No client organization memberships'}
+                          {u.lastSignInAt
+                            ? ` · Last sign-in ${new Date(u.lastSignInAt).toLocaleString()}`
+                            : ' · Never signed in'}
+                        </p>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busyId !== null}
+                        onClick={() => void handleTriggerUserPasswordReset(u)}
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />
+                        Send Password Reset
+                      </Button>
                     </div>
                   ))}
                 </div>
@@ -473,7 +1269,7 @@ export function PlatformConsolePage() {
             </GlassPanel>
           </TabsContent>
 
-          {/* TAB 2: CONFIGURABLE SUBSCRIPTION PLANS (NO HARD-CODED PRICES) */}
+          {/* TAB 3: CONFIGURABLE SUBSCRIPTION PLANS (NO HARD-CODED PRICES) */}
           <TabsContent value="plans" className="space-y-4">
             <GlassPanel
               title="Create Configurable Subscription Plan"
@@ -603,7 +1399,7 @@ export function PlatformConsolePage() {
             </div>
           </TabsContent>
 
-          {/* TAB 3: PRIVACY-SAFE AGGREGATE SYSTEM HEALTH */}
+          {/* TAB 4: PRIVACY-SAFE AGGREGATE SYSTEM HEALTH */}
           <TabsContent value="health" className="space-y-4">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <GlassMetricCard
@@ -619,42 +1415,42 @@ export function PlatformConsolePage() {
                 icon={<Activity className="h-4 w-4 text-teal-500" />}
               />
               <GlassMetricCard
-                label="Expiring Trials (7d)"
-                value={health?.expiringTrialsWithin7Days ?? 0}
-                hint={`${health?.expiredOrPastDueSubscriptions ?? 0} expired or past-due`}
-                icon={<Database className="h-4 w-4 text-amber-500" />}
+                label="Active Employees"
+                value={health?.totalActiveEmployeesCount ?? 0}
+                hint="Aggregate count (PII hidden)"
+                icon={<Database className="h-4 w-4 text-emerald-500" />}
               />
               <GlassMetricCard
-                label="Active Support Grants"
-                value={health?.activeSupportGrantsCount ?? 0}
-                hint={`${health?.totalActiveEmployeesCount ?? 0} total licensed seats used`}
-                icon={<ShieldCheck className="h-4 w-4 text-emerald-500" />}
+                label="Expiring / Active Support"
+                value={`${health?.expiringTrialsWithin7Days ?? 0} / ${health?.activeSupportGrantsCount ?? 0}`}
+                hint="7d expiring trials · active grants"
+                icon={<ShieldAlert className="h-4 w-4 text-amber-500" />}
               />
             </div>
           </TabsContent>
 
-          {/* TAB 4: EXPLICIT SUPPORT ACCESS & PLATFORM AUDIT LOGS */}
+          {/* TAB 5: EXPLICIT SUPPORT GRANTS & PLATFORM AUDIT LOGS */}
           <TabsContent value="support" className="space-y-4">
             <GlassPanel
-              title="Explicitly Authorized Customer Support Grants"
-              description="Customer inspection & settings changes succeed ONLY when the tenant admin creates an active, time-bounded support grant."
+              title={`Customer-Authorized Support Access Grants (${grants.length})`}
+              description="Customer admins grant explicit time-bounded access before platform engineers can inspect or modify non-PII tenant configuration."
             >
               {grants.length === 0 ? (
                 <p className="text-xs text-slate-500">
-                  No support authorization grants issued by customer tenants.
+                  No support access grants issued by customer organizations.
                 </p>
               ) : (
-                <div className="space-y-2 text-xs">
+                <div className="space-y-2.5 text-xs">
                   {grants.map((g) => (
                     <div
                       key={g.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/75 bg-white/60 px-3 py-2 dark:border-white/10 dark:bg-slate-900/50"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/75 bg-white/60 p-3 dark:border-white/10 dark:bg-slate-900/50"
                     >
                       <div>
-                        <span className="font-semibold">
+                        <p className="font-semibold text-slate-900 dark:text-white">
                           {g.organizationName ?? g.organizationId}
-                        </span>
-                        <span className="ml-2 text-slate-500">{g.reason}</span>
+                        </p>
+                        <p className="text-slate-500">{g.reason}</p>
                       </div>
                       <div className="flex items-center gap-2">
                         <Badge variant="teal">{g.scope}</Badge>
@@ -722,7 +1518,7 @@ export function PlatformConsolePage() {
 
             <GlassPanel
               title={`Immutable Platform Audit Logs (${auditLogs.length})`}
-              description="Cross-tenant log of plan changes, approvals, suspensions, usage snapshots, and explicit support actions."
+              description="Cross-tenant log of client registrations, compliance PDF access, plan changes, auto-suspensions, and support actions."
             >
               {auditLogs.length === 0 ? (
                 <p className="text-xs text-slate-500">No platform actions recorded yet.</p>
@@ -752,6 +1548,24 @@ export function PlatformConsolePage() {
           </TabsContent>
         </Tabs>
       )}
+
+      {/* IN-APP COMPLIANCE PDF VIEWER MODAL */}
+      <PdfPreviewModal
+        open={Boolean(previewDoc)}
+        title={
+          previewDoc
+            ? `${previewDoc.organizationName} · ${PLATFORM_CLIENT_DOCUMENT_LABELS[previewDoc.doc.documentType]}`
+            : ''
+        }
+        fileName={previewDoc?.doc.fileName ?? ''}
+        objectUrl={previewDoc?.objectUrl ?? null}
+        onDownload={
+          previewDoc
+            ? () => void handleDownloadDocument(previewDoc.organizationId, previewDoc.doc)
+            : undefined
+        }
+        onClose={closePdfPreview}
+      />
     </div>
   );
 }

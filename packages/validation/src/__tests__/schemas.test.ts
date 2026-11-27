@@ -434,5 +434,69 @@ describe('@timeos/validation', () => {
         reason: 'Account paused per compliance request',
       }).success,
     ).toBe(true);
+
+    expect(
+      mod.platformRegisterClientSchema.safeParse({
+        name: 'Crescent Manufacturing',
+        slug: 'crescent-mfg',
+        timezone: 'Asia/Riyadh',
+        contactEmail: 'compliance@crescent.example',
+        countryCode: 'SA',
+        adminEmail: 'owner@crescent.example',
+        adminFullName: 'Amina Al-Harbi',
+        planCode: 'professional',
+        subscriptionStatus: 'active',
+        durationDays: 365,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      mod.platformRegisterClientSchema.safeParse({
+        name: 'Bad Dates Client',
+        slug: 'bad-dates',
+        adminEmail: 'owner@bad.example',
+        startsAt: '2026-12-10T00:00:00.000Z',
+        endsAt: '2026-12-01T00:00:00.000Z',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      mod.uploadClientDocumentSchema.safeParse({
+        documentType: 'cr',
+        fileName: 'commercial-registration.pdf',
+        mimeType: 'application/pdf',
+        contentBase64: 'JVBERi0xLjQKJeLjz9MK',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      mod.uploadClientDocumentSchema.safeParse({
+        documentType: 'vat',
+        fileName: 'vat-cert.png',
+        mimeType: 'application/pdf',
+        contentBase64: 'JVBERi0xLjQKJeLjz9MK',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      mod.createEmployeeDocumentSchema.safeParse({
+        documentType: 'National ID / Passport',
+        title: 'National ID Copy',
+        documentNumber: '1092837465',
+        pdfFile: {
+          fileName: 'worker-national-id.pdf',
+          mimeType: 'application/pdf',
+          contentBase64: 'JVBERi0xLjQKJeLjz9MK',
+        },
+      }).success,
+    ).toBe(true);
+
+    expect(
+      mod.uploadEmployeeDocumentPdfSchema.safeParse({
+        fileName: 'worker-id.jpg',
+        mimeType: 'application/pdf',
+        contentBase64: 'JVBERi0xLjQKJeLjz9MK',
+      }).success,
+    ).toBe(false);
   });
 });

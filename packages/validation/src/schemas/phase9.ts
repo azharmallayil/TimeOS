@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { paginationSchema } from './common';
+import { paginationSchema, pdfFilePayloadSchema } from './common';
 
 export const PLAN_BILLING_MODELS = ['custom_quote', 'per_employee', 'tiered', 'free_trial'] as const;
 export const SUBSCRIPTION_STATUSES = [
@@ -11,6 +11,7 @@ export const SUBSCRIPTION_STATUSES = [
   'expired',
 ] as const;
 export const SUPPORT_SCOPES = ['config_read', 'config_write', 'diagnostics_readonly'] as const;
+export const PLATFORM_CLIENT_DOCUMENT_TYPES = ['cr', 'vat', 'national_address'] as const;
 
 export const subscriptionModulesSchema = z.object({
   biometricAttendance: z.boolean().default(true),
@@ -72,16 +73,69 @@ export const suspendOrganizationSchema = z.object({
   reason: z.string().min(3).max(500).trim(),
 });
 
-export const updateTenantSubscriptionSchema = z.object({
-  planCode: z.string().min(2).max(40),
-  status: z.enum(SUBSCRIPTION_STATUSES),
-  trialEndsAt: z.string().datetime({ offset: true }).nullable().optional(),
-  endsAt: z.string().datetime({ offset: true }).nullable().optional(),
-  maxEmployeesOverride: z.number().int().min(1).max(500000).nullable().optional(),
-  maxDevicesOverride: z.number().int().min(1).max(50000).nullable().optional(),
-  maxBranchesOverride: z.number().int().min(1).max(10000).nullable().optional(),
-  suspensionReason: z.string().max(500).trim().nullable().optional(),
-  notes: z.string().max(1000).trim().nullable().optional(),
+export const updateTenantSubscriptionSchema = z
+  .object({
+    planCode: z.string().min(2).max(40),
+    status: z.enum(SUBSCRIPTION_STATUSES),
+    startsAt: z.string().datetime({ offset: true }).optional(),
+    trialEndsAt: z.string().datetime({ offset: true }).nullable().optional(),
+    endsAt: z.string().datetime({ offset: true }).nullable().optional(),
+    durationDays: z.number().int().min(1).max(3650).nullable().optional(),
+    autoSuspendOnExpiry: z.boolean().optional(),
+    maxEmployeesOverride: z.number().int().min(1).max(500000).nullable().optional(),
+    maxDevicesOverride: z.number().int().min(1).max(50000).nullable().optional(),
+    maxBranchesOverride: z.number().int().min(1).max(10000).nullable().optional(),
+    suspensionReason: z.string().max(500).trim().nullable().optional(),
+    notes: z.string().max(1000).trim().nullable().optional(),
+  })
+  .refine(
+    (val) => {
+      if (val.startsAt && val.endsAt) {
+        return new Date(val.endsAt).getTime() > new Date(val.startsAt).getTime();
+      }
+      return true;
+    },
+    { message: 'Subscription end date must be after start date', path: ['endsAt'] },
+  );
+
+export const platformRegisterClientSchema = z
+  .object({
+    name: z.string().min(2).max(200).trim(),
+    slug: z
+      .string()
+      .min(2)
+      .max(60)
+      .trim()
+      .regex(/^[a-z0-9-]+$/, 'Slug must be lowercase alphanumeric and hyphens'),
+    timezone: z.string().min(1).max(64).default('UTC'),
+    contactEmail: z.string().email().max(255).trim().optional(),
+    countryCode: z.string().min(2).max(8).trim().optional(),
+    adminEmail: z.string().email().max(255).trim(),
+    adminFullName: z.string().min(2).max(160).trim().optional(),
+    adminInitialPassword: z.string().min(8).max(128).optional(),
+    planCode: z.string().min(2).max(40).default('trial'),
+    subscriptionStatus: z.enum(['trial', 'active']).default('active'),
+    durationDays: z.number().int().min(1).max(3650).nullable().optional(),
+    startsAt: z.string().datetime({ offset: true }).optional(),
+    endsAt: z.string().datetime({ offset: true }).nullable().optional(),
+    autoSuspendOnExpiry: z.boolean().default(true),
+    maxEmployeesOverride: z.number().int().min(1).max(500000).nullable().optional(),
+    maxDevicesOverride: z.number().int().min(1).max(50000).nullable().optional(),
+    maxBranchesOverride: z.number().int().min(1).max(10000).nullable().optional(),
+    notes: z.string().max(1000).trim().nullable().optional(),
+  })
+  .refine(
+    (val) => {
+      if (val.startsAt && val.endsAt) {
+        return new Date(val.endsAt).getTime() > new Date(val.startsAt).getTime();
+      }
+      return true;
+    },
+    { message: 'Subscription end date must be after start date', path: ['endsAt'] },
+  );
+
+export const uploadClientDocumentSchema = pdfFilePayloadSchema.extend({
+  documentType: z.enum(PLATFORM_CLIENT_DOCUMENT_TYPES),
 });
 
 export const createSupportGrantSchema = z.object({
@@ -111,6 +165,8 @@ export type RegisterOrganizationPendingInput = z.infer<typeof registerOrganizati
 export type ApproveOrganizationInput = z.infer<typeof approveOrganizationSchema>;
 export type SuspendOrganizationInput = z.infer<typeof suspendOrganizationSchema>;
 export type UpdateTenantSubscriptionInput = z.infer<typeof updateTenantSubscriptionSchema>;
+export type PlatformRegisterClientInput = z.infer<typeof platformRegisterClientSchema>;
+export type UploadClientDocumentInput = z.infer<typeof uploadClientDocumentSchema>;
 export type CreateSupportGrantInput = z.infer<typeof createSupportGrantSchema>;
 export type UpdateCustomerConfigInput = z.infer<typeof updateCustomerConfigSchema>;
 export type PlatformAuditQueryInput = z.infer<typeof platformAuditQuerySchema>;

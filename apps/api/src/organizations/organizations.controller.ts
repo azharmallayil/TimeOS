@@ -28,6 +28,7 @@ import { RequirePermissions } from '../auth/decorators/require-permissions.decor
 import { UserSupabase } from '../auth/decorators/user-supabase.decorator';
 import { OrganizationGuard } from '../auth/guards/organization.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
+import { PlatformAdminGuard } from '../auth/guards/platform-admin.guard';
 import { SupabaseAuthGuard } from '../auth/guards/supabase-auth.guard';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
 import { OrganizationsService } from './organizations.service';
@@ -40,7 +41,8 @@ export class OrganizationsController {
   constructor(private readonly organizationsService: OrganizationsService) {}
 
   @Post()
-  @ApiOperation({ summary: 'Create a new organization and make the caller company_admin' })
+  @UseGuards(PlatformAdminGuard)
+  @ApiOperation({ summary: 'Platform-admin restricted legacy endpoint to create an organization' })
   createOrganization(
     @UserSupabase() supabase: TypedSupabaseClient,
     @Body(new ZodValidationPipe(createOrganizationSchema)) body: CreateOrganizationInput,
@@ -49,8 +51,9 @@ export class OrganizationsController {
   }
 
   @Post('register')
+  @UseGuards(PlatformAdminGuard)
   @ApiOperation({
-    summary: 'Register a new tenant organization in pending_approval status for platform owner approval',
+    summary: 'Platform-admin restricted endpoint to register a tenant organization in pending_approval status',
   })
   registerOrganizationPending(
     @UserSupabase() supabase: TypedSupabaseClient,

@@ -17,5 +17,17 @@ export const dateRangeSchema = z.object({
   { message: 'Start date must be before or equal to end date' },
 );
 
+export const pdfFilePayloadSchema = z.object({
+  fileName: z
+    .string()
+    .min(5)
+    .max(255)
+    .trim()
+    .regex(/\.pdf$/i, 'Document filename must end with .pdf'),
+  mimeType: z.literal('application/pdf').default('application/pdf'),
+  contentBase64: z.string().min(12).max(7_500_000),
+});
+
 export type PaginationInput = z.infer<typeof paginationSchema>;
 export type DateRangeInput = z.infer<typeof dateRangeSchema>;
+export type PdfFilePayloadInput = z.infer<typeof pdfFilePayloadSchema>;

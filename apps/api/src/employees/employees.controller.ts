@@ -22,11 +22,14 @@ import {
   paginationSchema,
   updateEmployeeDocumentSchema,
   updateEmployeeSchema,
+  uploadEmployeeDocumentPdfSchema,
+  uuidSchema,
   type BulkImportEmployeesInput,
   type CreateEmployeeDocumentInput,
   type CreateEmployeeInput,
   type UpdateEmployeeDocumentInput,
   type UpdateEmployeeInput,
+  type UploadEmployeeDocumentPdfInput,
 } from '@timeos/validation';
 import type { Response } from 'express';
 import { z } from 'zod';
@@ -37,6 +40,7 @@ import { OrganizationGuard } from '../auth/guards/organization.guard';
 import { PermissionsGuard } from '../auth/guards/permissions.guard';
 import { SupabaseAuthGuard } from '../auth/guards/supabase-auth.guard';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
+import { sendPdfResponse } from '../common/storage/pdf-storage.helper';
 import { type EmployeeListQuery, EmployeesService } from './employees.service';
 
 const employeeQuerySchema = paginationSchema.extend({
@@ -157,13 +161,47 @@ export class EmployeesController {
   @Delete(':id/documents/:docId')
   @RequirePermissions('employees.manage')
   @HttpCode(HttpStatus.NO_CONTENT)
-  @ApiOperation({ summary: 'Delete an employee document record' })
+  @ApiOperation({ summary: 'Delete an employee document record and stored PDF' })
   deleteDocument(
     @UserSupabase() supabase: TypedSupabaseClient,
     @CurrentUser() authContext: AuthContext,
     @Param('id') id: string,
     @Param('docId') docId: string,
   ) {
+    uuidSchema.parse(id);
+    uuidSchema.parse(docId);
     return this.employeesService.deleteDocument(supabase, authContext, id, docId);
+  }
+
+  @Post(':id/documents/:docId/file')
+  @RequirePermissions('employees.manage')
+  @ApiOperation({ summary: 'Upload or replace the stored PDF file for an employee document' })
+  uploadDocumentFile(
+    @UserSupabase() supabase: TypedSupabaseClient,
+    @CurrentUser() authContext: AuthContext,
+    @Param('id') id: string,
+    @Param('docId') docId: string,
+    @Body(new ZodValidationPipe(uploadEmployeeDocumentPdfSchema)) body: UploadEmployeeDocumentPdfInput,
+  ) {
+    uuidSchema.parse(id);
+    uuidSchema.parse(docId);
+    return this.employeesService.uploadDocumentFile(supabase, authContext, id, docId, body);
+  }
+
+  @Get(':id/documents/:docId/file')
+  @RequirePermissions('organizations.read')
+  @ApiOperation({ summary: 'View or download an employee document PDF (HR or self-service)' })
+  async downloadDocumentFile(
+    @UserSupabase() supabase: TypedSupabaseClient,
+    @CurrentUser() authContext: AuthContext,
+    @Param('id') id: string,
+    @Param('docId') docId: string,
+    @Query('download') download: string | undefined,
+    @Res() res: Response,
+  ) {
+    uuidSchema.parse(id);
+    uuidSchema.parse(docId);
+    const file = await this.employeesService.downloadDocumentFile(supabase, authContext, id, docId);
+    sendPdfResponse(res, file, download);
   }
 }

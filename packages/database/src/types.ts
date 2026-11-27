@@ -2169,10 +2169,14 @@ export type Database = {
           document_type: string
           employee_id: string
           expires_on: string | null
+          file_name: string | null
+          file_size_bytes: number | null
           id: string
           issued_on: string | null
+          mime_type: string | null
           organization_id: string
           status: string
+          storage_bucket: string | null
           storage_path: string | null
           title: string
           updated_at: string
@@ -2184,10 +2188,14 @@ export type Database = {
           document_type: string
           employee_id: string
           expires_on?: string | null
+          file_name?: string | null
+          file_size_bytes?: number | null
           id?: string
           issued_on?: string | null
+          mime_type?: string | null
           organization_id: string
           status?: string
+          storage_bucket?: string | null
           storage_path?: string | null
           title: string
           updated_at?: string
@@ -2199,10 +2207,14 @@ export type Database = {
           document_type?: string
           employee_id?: string
           expires_on?: string | null
+          file_name?: string | null
+          file_size_bytes?: number | null
           id?: string
           issued_on?: string | null
+          mime_type?: string | null
           organization_id?: string
           status?: string
+          storage_bucket?: string | null
           storage_path?: string | null
           title?: string
           updated_at?: string
@@ -5448,6 +5460,48 @@ export type Database = {
           status?: string
           support_user_id?: string | null
           updated_at?: string
+        }
+        Relationships: []
+      }
+      platform_client_documents: {
+        Row: {
+          document_type: string
+          file_name: string
+          file_size_bytes: number
+          id: string
+          mime_type: string
+          organization_id: string
+          storage_bucket: string
+          storage_path: string
+          updated_at: string
+          uploaded_at: string
+          uploaded_by: string | null
+        }
+        Insert: {
+          document_type: string
+          file_name: string
+          file_size_bytes: number
+          id?: string
+          mime_type?: string
+          organization_id: string
+          storage_bucket?: string
+          storage_path: string
+          updated_at?: string
+          uploaded_at?: string
+          uploaded_by?: string | null
+        }
+        Update: {
+          document_type?: string
+          file_name?: string
+          file_size_bytes?: number
+          id?: string
+          mime_type?: string
+          organization_id?: string
+          storage_bucket?: string
+          storage_path?: string
+          updated_at?: string
+          uploaded_at?: string
+          uploaded_by?: string | null
         }
         Relationships: []
       }

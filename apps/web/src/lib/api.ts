@@ -57,9 +57,12 @@ import type {
   PayrollPolicyRecord,
   PayrollSummaryRecord,
   PlatformAuditLogRecord,
+  PlatformClientDocumentRecord,
   PlatformCustomerConfigViewDto,
+  PlatformRegisterClientResultDto,
   PlatformSystemHealthDto,
   PlatformTenantSummaryDto,
+  PlatformUserDirectoryItemDto,
   ReportCatalogItem,
   ReportDataset,
   ReportExportJobRecord,
@@ -115,6 +118,7 @@ import type {
   GenerateReportInput,
   LockPayrollPeriodInput,
   MobileRetentionPurgeInput,
+  PlatformRegisterClientInput,
   RecalculateAttendanceInput,
   RegisterDeviceInput,
   RegisterMobileDeviceInput,
@@ -147,6 +151,8 @@ import type {
   UpdateTenantSubscriptionInput,
   UpdateUserProfileInput,
   UpdateWebhookSubscriptionInput,
+  UploadClientDocumentInput,
+  UploadEmployeeDocumentPdfInput,
   UpsertNotificationTemplateInput,
   UpsertPayrollPolicyInput,
 } from '@timeos/validation';
@@ -238,11 +244,22 @@ async function apiRequest<T>(
     headers['Content-Type'] = 'application/json';
   }
 
-  const response = await fetch(`${API_BASE_URL}/api/v1${path}`, {
-    method: options.method ?? 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/v1${path}`, {
+      method: options.method ?? 'GET',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  } catch (err) {
+    const endpoint = API_BASE_URL || (typeof window !== 'undefined' ? window.location.origin : '');
+    const detail = err instanceof Error ? err.message : 'Network error';
+    throw new ApiClientError(
+      0,
+      'API_UNREACHABLE',
+      `Failed to connect to TimeOS API (${endpoint}). Ensure the API server is running and reachable (${detail}).`,
+    );
+  }
 
   if (!response.ok) {
     let code = 'API_ERROR';
@@ -262,6 +279,52 @@ async function apiRequest<T>(
   }
 
   return (await response.json()) as T;
+}
+
+async function fetchAuthorizedPdfBlob(
+  path: string,
+  options: {
+    token: string;
+    organizationId?: string | null;
+    download?: boolean;
+  },
+): Promise<{ blob: Blob; contentType: string }> {
+  const query = options.download ? '?download=1' : '';
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${options.token}`,
+  };
+  if (options.organizationId) {
+    headers['x-organization-id'] = options.organizationId;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/v1${path}${query}`, { headers });
+  } catch (err) {
+    const endpoint = API_BASE_URL || (typeof window !== 'undefined' ? window.location.origin : '');
+    const detail = err instanceof Error ? err.message : 'Network error';
+    throw new ApiClientError(
+      0,
+      'API_UNREACHABLE',
+      `Failed to fetch PDF from TimeOS API (${endpoint}): ${detail}`,
+    );
+  }
+  if (!response.ok) {
+    let code = 'DOCUMENT_FETCH_ERROR';
+    let message = `Unable to load PDF (${response.status})`;
+    try {
+      const errBody = (await response.json()) as { code?: string; message?: string };
+      if (errBody.code) code = errBody.code;
+      if (errBody.message) message = errBody.message;
+    } catch {
+      // Ignore non-JSON error body
+    }
+    throw new ApiClientError(response.status, code, message);
+  }
+  return {
+    blob: await response.blob(),
+    contentType: response.headers.get('Content-Type') ?? 'application/pdf',
+  };
 }
 
 export const timeosApi = {
@@ -948,6 +1011,35 @@ export const timeosApi = {
       method: 'DELETE',
       token,
       organizationId,
+    });
+  },
+
+  uploadEmployeeDocumentFile(
+    token: string,
+    organizationId: string,
+    employeeId: string,
+    docId: string,
+    body: UploadEmployeeDocumentPdfInput,
+  ): Promise<EmployeeDocumentRecord> {
+    return apiRequest(`/employees/${employeeId}/documents/${docId}/file`, {
+      method: 'POST',
+      token,
+      organizationId,
+      body,
+    });
+  },
+
+  fetchEmployeeDocumentBlob(
+    token: string,
+    organizationId: string,
+    employeeId: string,
+    docId: string,
+    download = false,
+  ): Promise<{ blob: Blob; contentType: string }> {
+    return fetchAuthorizedPdfBlob(`/employees/${employeeId}/documents/${docId}/file`, {
+      token,
+      organizationId,
+      download,
     });
   },
 
@@ -2095,6 +2187,55 @@ export const timeosApi = {
       method: 'PATCH',
       token,
       body,
+    });
+  },
+
+  registerPlatformClient(
+    token: string,
+    body: PlatformRegisterClientInput,
+  ): Promise<PlatformRegisterClientResultDto> {
+    return apiRequest('/platform/organizations', {
+      method: 'POST',
+      token,
+      body,
+    });
+  },
+
+  uploadPlatformClientDocument(
+    token: string,
+    organizationId: string,
+    body: UploadClientDocumentInput,
+  ): Promise<PlatformClientDocumentRecord> {
+    return apiRequest(`/platform/organizations/${organizationId}/documents`, {
+      method: 'POST',
+      token,
+      body,
+    });
+  },
+
+  fetchPlatformClientDocumentBlob(
+    token: string,
+    organizationId: string,
+    documentId: string,
+    download = false,
+  ): Promise<{ blob: Blob; contentType: string }> {
+    return fetchAuthorizedPdfBlob(`/platform/organizations/${organizationId}/documents/${documentId}/file`, {
+      token,
+      download,
+    });
+  },
+
+  listPlatformUsers(token: string): Promise<PlatformUserDirectoryItemDto[]> {
+    return apiRequest('/platform/users', { token });
+  },
+
+  triggerPlatformUserPasswordReset(
+    token: string,
+    userId: string,
+  ): Promise<{ userId: string; email: string; sent: boolean }> {
+    return apiRequest(`/platform/users/${userId}/password-reset`, {
+      method: 'POST',
+      token,
     });
   },
 };

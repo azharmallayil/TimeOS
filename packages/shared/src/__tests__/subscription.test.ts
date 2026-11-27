@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   checkResourceQuota,
+  computeSubscriptionWindow,
   evaluateSubscriptionStatus,
   isPlatformModuleEnabled,
   normalizeOrganizationModules,
@@ -65,5 +66,28 @@ describe('@timeos/shared Phase 9 Subscription & Governance Helpers', () => {
     expect(isPlatformModuleEnabled(modules, 'workforceIntelligence')).toBe(false);
     expect(isPlatformModuleEnabled(modules, 'reporting')).toBe(false);
     expect(isPlatformModuleEnabled(modules, 'apiAccess')).toBe(true);
+  });
+
+  it('computes subscription time windows cleanly from durationDays or explicit bounds', () => {
+    const start = new Date('2026-11-27T00:00:00Z');
+    const win = computeSubscriptionWindow({
+      status: 'active',
+      startsAt: start,
+      durationDays: 365,
+    });
+    expect(win.startsAt.toISOString()).toBe('2026-11-27T00:00:00.000Z');
+    expect(win.endsAt?.toISOString()).toBe('2027-11-27T00:00:00.000Z');
+    expect(win.durationDays).toBe(365);
+
+    const expiredAfterEnd = evaluateSubscriptionStatus({
+      organizationStatus: 'active',
+      organizationIsActive: true,
+      subscriptionStatus: 'active',
+      trialEndsAt: null,
+      endsAt: win.endsAt,
+      referenceNowUtc: new Date('2027-11-27T00:00:01Z'),
+    });
+    expect(expiredAfterEnd.isOperational).toBe(false);
+    expect(expiredAfterEnd.errorCode).toBe('SUBSCRIPTION_EXPIRED');
   });
 });

@@ -42,7 +42,10 @@ function makeSaasStub(overrides?: {
   payrollModuleEnabled?: boolean;
   grantScope?: 'config_read' | 'config_write' | null;
 }) {
-  const auditInserts: Array<Record<string, unknown>> = [];
+    const auditInserts: Array<Record<string, unknown>> = [];
+  const docStore = new Map<string, Record<string, unknown>>();
+  const storageObjects = new Map<string, Buffer>();
+  const authResetCalls: string[] = [];
   const orgState: Record<string, unknown> = {
     id: ORG_ID,
     name: 'Acme Logistics',
@@ -84,18 +87,28 @@ function makeSaasStub(overrides?: {
   };
 
   const from = (table: string) => {
-    let mode: 'select' | 'insert' | 'update' = 'select';
+    let mode: 'select' | 'insert' | 'update' | 'upsert' = 'select';
     let payload: Record<string, unknown> = {};
+    const filters: Record<string, unknown> = {};
 
     const exec = () => {
       if (table === 'organizations') {
+        if (mode === 'insert') {
+          return { data: { id: 'org-created-1', ...payload }, error: null };
+        }
         if (mode === 'update') {
           Object.assign(orgState, payload);
           return { data: orgState, error: null };
         }
+        if (filters.slug && filters.slug !== orgState.slug) {
+          return { data: [], error: null };
+        }
         return { data: [orgState], error: null };
       }
       if (table === 'organization_subscriptions') {
+        if (mode === 'insert') {
+          return { data: { id: 'sub-created-1', ...payload }, error: null };
+        }
         if (mode === 'update') {
           Object.assign(subState, payload);
           return { data: subState, error: null };
@@ -138,6 +151,64 @@ function makeSaasStub(overrides?: {
           ],
           error: null,
         };
+      }
+      if (table === 'roles') {
+        return {
+          data: [{ id: 'role-company-admin', code: 'company_admin', name: 'Company Admin' }],
+          error: null,
+        };
+      }
+      if (table === 'users') {
+        if (mode === 'upsert') {
+          return { data: [payload], error: null };
+        }
+        if (filters.email && filters.email !== 'existing@acme.test') {
+          return { data: [], error: null };
+        }
+        return {
+          data: [
+            {
+              id: 'user-client-admin-1',
+              email: 'existing@acme.test',
+              is_platform_admin: false,
+              is_active: true,
+              created_at: '2026-11-01T00:00:00Z',
+            },
+          ],
+          error: null,
+        };
+      }
+      if (table === 'user_profiles') {
+        return {
+          data: [
+            {
+              id: 'user-client-admin-1',
+              display_name: 'Client Admin',
+              first_name: 'Client',
+              last_name: 'Admin',
+            },
+          ],
+          error: null,
+        };
+      }
+      if (table === 'platform_client_documents') {
+        if (mode === 'insert' || mode === 'update') {
+          const id = (filters.id as string) ?? `doc-${docStore.size + 1}`;
+          const row = { id, ...payload, updated_at: '2026-11-27T00:00:00Z' };
+          docStore.set(id, row);
+          return { data: row, error: null };
+        }
+        if (filters.id) {
+          const found = docStore.get(String(filters.id));
+          return { data: found ? [found] : [], error: null };
+        }
+        if (filters.document_type) {
+          const matched = Array.from(docStore.values()).filter(
+            (d) => d.document_type === filters.document_type,
+          );
+          return { data: matched, error: null };
+        }
+        return { data: Array.from(docStore.values()), error: null };
       }
       if (table === 'organization_settings') {
         if (mode === 'update') {
@@ -211,7 +282,15 @@ function makeSaasStub(overrides?: {
         payload = d;
         return builder;
       },
-      eq: () => builder,
+      upsert: (d: Record<string, unknown>) => {
+        mode = 'upsert';
+        payload = d;
+        return builder;
+      },
+      eq: (col: string, val: unknown) => {
+        filters[col] = val;
+        return builder;
+      },
       neq: () => builder,
       gte: () => builder,
       gt: () => builder,
@@ -239,10 +318,54 @@ function makeSaasStub(overrides?: {
   };
 
   return {
-    client: { from } as unknown as TypedSupabaseClient,
+    client: {
+      from,
+      auth: {
+        resetPasswordForEmail: async (email: string) => {
+          authResetCalls.push(email);
+          return { data: {}, error: null };
+        },
+        admin: {
+          createUser: async ({ email }: { email: string }) => ({
+            data: { user: { id: 'new-client-admin-99', email } },
+            error: null,
+          }),
+          listUsers: async () => ({
+            data: {
+              users: [
+                {
+                  id: 'user-client-admin-1',
+                  email: 'existing@acme.test',
+                  last_sign_in_at: '2026-11-26T12:00:00Z',
+                },
+              ],
+            },
+            error: null,
+          }),
+        },
+      },
+      storage: {
+        from: () => ({
+          upload: async (path: string, buf: Buffer) => {
+            storageObjects.set(path, buf);
+            return { data: { path }, error: null };
+          },
+          download: async (path: string) => {
+            const buf = storageObjects.get(path);
+            return buf ? { data: buf, error: null } : { data: null, error: { message: 'Missing' } };
+          },
+          remove: async (paths: string[]) => {
+            for (const p of paths) storageObjects.delete(p);
+            return { data: [], error: null };
+          },
+        }),
+      },
+    } as unknown as TypedSupabaseClient,
     orgState,
     subState,
     auditInserts,
+    authResetCalls,
+    docStore,
   };
 }
 
@@ -320,5 +443,91 @@ describe('Phase 9 Subscription Enforcement & Platform Governance', () => {
     const health = await readPlatform.getSystemHealth(readGrantStub.client);
     expect(health.privacyNotice).toBe(PLATFORM_PRIVACY_HEALTH_NOTICE);
     expect(health.totalOrganizations).toBe(1);
+  });
+
+  it('auto-suspends expired organizations and supports admin client onboarding, compliance PDF vault, and safe user directory', async () => {
+    const expiredStub = makeSaasStub({
+      orgStatus: 'active',
+      subStatus: 'trial',
+      trialEndsAt: '2020-01-01T00:00:00Z',
+    });
+    const enforcement = new SubscriptionEnforcementService({
+      hasAdminClient: () => false,
+      getAdminClient: () => expiredStub.client,
+    } as unknown as SupabaseService);
+
+    await expect(
+      enforcement.assertOrganizationOperational(expiredStub.client, ORG_ID),
+    ).rejects.toThrow(ForbiddenError);
+    expect(expiredStub.orgState.status).toBe('suspended');
+    expect(expiredStub.orgState.is_active).toBe(false);
+    expect(expiredStub.subState.status).toBe('expired');
+    expect(
+      expiredStub.auditInserts.some((entry) => entry.action === 'subscription.auto_suspended'),
+    ).toBe(true);
+
+    const adminStub = makeSaasStub();
+    const adminPlatform = new PlatformService(
+      { hasAdminClient: () => false, getAdminClient: () => adminStub.client } as unknown as SupabaseService,
+      enforcement,
+    );
+    const owner = makePlatformAdminAuth();
+
+    const registered = await adminPlatform.registerClient(adminStub.client, owner, {
+      name: 'Desert Dates Co',
+      slug: 'desert-dates',
+      timezone: 'Asia/Riyadh',
+      adminEmail: 'owner@desertdates.example',
+      adminFullName: 'Faisal Al-Qahtani',
+      planCode: 'trial',
+      subscriptionStatus: 'active',
+      durationDays: 180,
+      autoSuspendOnExpiry: true,
+    });
+    expect(registered.slug).toBe('desert-dates');
+    expect(registered.adminEmail).toBe('owner@desertdates.example');
+    expect(registered.passwordResetSent).toBe(true);
+    expect(adminStub.authResetCalls).toContain('owner@desertdates.example');
+
+    await expect(
+      adminPlatform.uploadClientDocument(adminStub.client, owner, ORG_ID, {
+        documentType: 'cr',
+        fileName: 'fake-cr.pdf',
+        mimeType: 'application/pdf',
+        contentBase64: Buffer.from('NOT-A-PDF-HEADER').toString('base64'),
+      }),
+    ).rejects.toThrow('valid PDF');
+
+    const pdfPayload = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF', 'utf8');
+    const uploadedDoc = await adminPlatform.uploadClientDocument(adminStub.client, owner, ORG_ID, {
+      documentType: 'cr',
+      fileName: 'commercial-reg.pdf',
+      mimeType: 'application/pdf',
+      contentBase64: pdfPayload.toString('base64'),
+    });
+    expect(uploadedDoc.documentType).toBe('cr');
+    expect(uploadedDoc.fileName).toBe('commercial-reg.pdf');
+
+    const downloaded = await adminPlatform.downloadClientDocument(
+      adminStub.client,
+      owner,
+      ORG_ID,
+      uploadedDoc.id,
+    );
+    expect(downloaded.mimeType).toBe('application/pdf');
+    expect(downloaded.buffer.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+
+    const users = await adminPlatform.listUsers(adminStub.client);
+    expect(users.length).toBe(1);
+    expect(users[0]?.email).toBe('existing@acme.test');
+    expect(JSON.stringify(users)).not.toContain('password');
+
+    const resetResult = await adminPlatform.triggerUserPasswordReset(
+      adminStub.client,
+      owner,
+      'user-client-admin-1',
+    );
+    expect(resetResult.sent).toBe(true);
+    expect(adminStub.authResetCalls).toContain('existing@acme.test');
   });
 });

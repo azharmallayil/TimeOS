@@ -1,17 +1,14 @@
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { ArrowRight, Clock, KeyRound, Lock, Mail, Moon, ShieldCheck, Sun, UserPlus } from 'lucide-react';
+import { ArrowRight, Clock, KeyRound, Lock, Mail, Moon, ShieldCheck, Sun } from 'lucide-react';
 import { APP_NAME, APP_VERSION } from '@timeos/shared';
 import {
   forgotPasswordSchema,
   loginSchema,
-  registerSchema,
   type ForgotPasswordInput,
   type LoginInput,
-  type RegisterInput,
 } from '@timeos/validation';
 import { Badge, Button, GlassCard, Input, Label, StatusIndicator } from '@timeos/ui';
-import { timeosApi } from '@/lib/api';
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
 import { useAuth } from '@/providers/auth-context';
 import { useTheme } from '@/providers/theme-context';
@@ -21,15 +18,17 @@ export interface LoginPageProps {
   onNavigateAcceptInvite?: () => void;
 }
 
-type AuthMode = 'signin' | 'signup' | 'forgot';
+type AuthMode = 'signin' | 'forgot';
 
-function toSlug(name: string): string {
-  return name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 50);
+function formatAuthErrorMessage(err: unknown, fallback: string): string {
+  const raw =
+    typeof err === 'object' && err !== null && 'message' in err
+      ? String((err as { message: unknown }).message)
+      : fallback;
+  if (/failed to fetch|networkerror|load failed|fetch/i.test(raw)) {
+    return `Cannot reach TimeOS authentication or API service (${raw}). Check internet connectivity, Supabase project status, and API server availability.`;
+  }
+  return raw || fallback;
 }
 
 export function LoginPage({ onNavigateDashboard, onNavigateAcceptInvite }: LoginPageProps) {
@@ -42,16 +41,6 @@ export function LoginPage({ onNavigateDashboard, onNavigateAcceptInvite }: Login
 
   const loginForm = useForm<LoginInput>({
     defaultValues: { email: '', password: '', organizationSlug: '' },
-  });
-
-  const signupForm = useForm<RegisterInput>({
-    defaultValues: {
-      email: '',
-      password: '',
-      firstName: '',
-      lastName: '',
-      organizationName: '',
-    },
   });
 
   const forgotForm = useForm<ForgotPasswordInput>({
@@ -93,7 +82,7 @@ export function LoginPage({ onNavigateDashboard, onNavigateAcceptInvite }: Login
       });
 
       if (error) {
-        setAuthError(error.message);
+        setAuthError(formatAuthErrorMessage(error, 'Unable to sign in'));
         return;
       }
 
@@ -109,71 +98,7 @@ export function LoginPage({ onNavigateDashboard, onNavigateAcceptInvite }: Login
 
       onNavigateDashboard();
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Unable to sign in');
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const onSignUp = async (values: RegisterInput) => {
-    setAuthError(null);
-    setAuthSuccess(null);
-
-    const parsed = registerSchema.safeParse(values);
-    if (!parsed.success) {
-      for (const issue of parsed.error.issues) {
-        const field = issue.path[0] as keyof RegisterInput | undefined;
-        if (field) {
-          signupForm.setError(field, { message: issue.message });
-        }
-      }
-      return;
-    }
-
-    const supabase = getSupabaseClient();
-    if (!supabase) {
-      setAuthError('Supabase client environment is not configured.');
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const { data, error } = await supabase.auth.signUp({
-        email: parsed.data.email,
-        password: parsed.data.password,
-        options: {
-          data: {
-            first_name: parsed.data.firstName,
-            last_name: parsed.data.lastName,
-          },
-          emailRedirectTo: `${window.location.origin}/login`,
-        },
-      });
-
-      if (error) {
-        setAuthError(error.message);
-        return;
-      }
-
-      if (data.session?.access_token) {
-        const baseSlug = toSlug(parsed.data.organizationName) || `org-${Date.now()}`;
-        const created = await timeosApi.createOrganization(data.session.access_token, {
-          name: parsed.data.organizationName,
-          slug: baseSlug,
-          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
-          plan: 'trial',
-        });
-        await refreshAuthContext(created.organizationId);
-        onNavigateDashboard();
-        return;
-      }
-
-      setAuthSuccess(
-        'Account created. Check your email inbox to confirm your address before signing in.',
-      );
-      setMode('signin');
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Account registration failed');
+      setAuthError(formatAuthErrorMessage(err, 'Unable to sign in'));
     } finally {
       setSubmitting(false);
     }
@@ -203,14 +128,14 @@ export function LoginPage({ onNavigateDashboard, onNavigateAcceptInvite }: Login
         redirectTo: `${window.location.origin}/reset-password`,
       });
       if (error) {
-        setAuthError(error.message);
+        setAuthError(formatAuthErrorMessage(error, 'Failed to send recovery email'));
         return;
       }
       setAuthSuccess(
         'Password recovery link dispatched. Check your email to set a new password.',
       );
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Failed to send recovery email');
+      setAuthError(formatAuthErrorMessage(err, 'Failed to send recovery email'));
     } finally {
       setSubmitting(false);
     }
@@ -284,18 +209,12 @@ export function LoginPage({ onNavigateDashboard, onNavigateAcceptInvite }: Login
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
-                {mode === 'signin'
-                  ? 'Sign in'
-                  : mode === 'signup'
-                    ? 'Create organization account'
-                    : 'Recover password'}
+                {mode === 'signin' ? 'Sign in' : 'Recover password'}
               </h2>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 {mode === 'signin'
-                  ? 'Enter your credentials to access your company workspace.'
-                  : mode === 'signup'
-                    ? 'Register your admin user and launch a new multi-tenant workspace.'
-                    : 'Request a password reset email via Supabase Auth.'}
+                  ? 'Enter credentials provisioned by your company or TimeOS Platform Administration.'
+                  : 'Request a password reset email via Supabase Auth.'}
               </p>
             </div>
 
@@ -319,22 +238,6 @@ export function LoginPage({ onNavigateDashboard, onNavigateAcceptInvite }: Login
                 }`}
               >
                 Sign In
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mode === 'signup'}
-                onClick={() => {
-                  setMode('signup');
-                  setAuthError(null);
-                }}
-                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                  mode === 'signup'
-                    ? 'bg-brand-600 text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
-                }`}
-              >
-                Register
               </button>
               <button
                 type="button"
@@ -441,97 +344,10 @@ export function LoginPage({ onNavigateDashboard, onNavigateAcceptInvite }: Login
                   </Button>
                 )}
               </div>
-            </form>
-          )}
 
-          {mode === 'signup' && (
-            <form onSubmit={signupForm.handleSubmit(onSignUp)} className="mt-5 space-y-4" noValidate>
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="firstName">First Name</Label>
-                  <Input
-                    id="firstName"
-                    placeholder="Ada"
-                    hasError={Boolean(signupForm.formState.errors.firstName)}
-                    {...signupForm.register('firstName')}
-                  />
-                  {signupForm.formState.errors.firstName && (
-                    <p className="text-xs text-red-600 dark:text-red-400">
-                      {signupForm.formState.errors.firstName.message}
-                    </p>
-                  )}
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="lastName">Last Name</Label>
-                  <Input
-                    id="lastName"
-                    placeholder="Lovelace"
-                    hasError={Boolean(signupForm.formState.errors.lastName)}
-                    {...signupForm.register('lastName')}
-                  />
-                  {signupForm.formState.errors.lastName && (
-                    <p className="text-xs text-red-600 dark:text-red-400">
-                      {signupForm.formState.errors.lastName.message}
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="organizationName">Company / Organization Name</Label>
-                <Input
-                  id="organizationName"
-                  placeholder="Acme Manufacturing Ltd"
-                  hasError={Boolean(signupForm.formState.errors.organizationName)}
-                  {...signupForm.register('organizationName')}
-                />
-                {signupForm.formState.errors.organizationName && (
-                  <p className="text-xs text-red-600 dark:text-red-400">
-                    {signupForm.formState.errors.organizationName.message}
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="signupEmail">Work Email</Label>
-                <Input
-                  id="signupEmail"
-                  type="email"
-                  autoComplete="email"
-                  placeholder="admin@company.com"
-                  hasError={Boolean(signupForm.formState.errors.email)}
-                  {...signupForm.register('email')}
-                />
-                {signupForm.formState.errors.email && (
-                  <p className="text-xs text-red-600 dark:text-red-400">
-                    {signupForm.formState.errors.email.message}
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="signupPassword">Password</Label>
-                <Input
-                  id="signupPassword"
-                  type="password"
-                  autoComplete="new-password"
-                  placeholder="Min 8 chars, upper/lower/digit/symbol"
-                  hasError={Boolean(signupForm.formState.errors.password)}
-                  {...signupForm.register('password')}
-                />
-                {signupForm.formState.errors.password && (
-                  <p className="text-xs text-red-600 dark:text-red-400">
-                    {signupForm.formState.errors.password.message}
-                  </p>
-                )}
-              </div>
-
-              <div className="pt-2">
-                <Button type="submit" variant="primary" size="md" disabled={submitting}>
-                  <UserPlus className="h-4 w-4" aria-hidden="true" />
-                  {submitting ? 'Creating Workspace...' : 'Create Account & Organization'}
-                </Button>
-              </div>
+              <p className="pt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                New client organizations are provisioned solely through the TimeOS Platform Admin Console.
+              </p>
             </form>
           )}
 
