@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { createMemoryHistory } from '@tanstack/react-router';
 import { App } from '../App';
 import { createTimeOSRouter } from '../router';
@@ -123,7 +123,10 @@ const sampleAuthContext = {
   ],
 };
 
-function installAuthenticatedMocks(options?: { isPlatformAdmin?: boolean }) {
+function installAuthenticatedMocks(options?: {
+  isPlatformAdmin?: boolean;
+  organizationLogoUrl?: string | null;
+}) {
   vi.spyOn(supabaseLib, 'isSupabaseConfigured').mockReturnValue(true);
   vi.spyOn(supabaseLib, 'getSupabaseClient').mockReturnValue({
     auth: {
@@ -233,6 +236,18 @@ function installAuthenticatedMocks(options?: { isPlatformAdmin?: boolean }) {
             ...sampleAuthContext.user,
             isPlatformAdmin: Boolean(options?.isPlatformAdmin),
           },
+          memberships: sampleAuthContext.memberships.map((m, idx) =>
+            idx === 0 && options?.organizationLogoUrl !== undefined
+              ? { ...m, organizationLogoUrl: options.organizationLogoUrl }
+              : m,
+          ),
+          activeMembership:
+            options?.organizationLogoUrl !== undefined
+              ? {
+                  ...sampleAuthContext.activeMembership,
+                  organizationLogoUrl: options.organizationLogoUrl,
+                }
+              : sampleAuthContext.activeMembership,
         }),
         { status: 200 },
       );
@@ -1270,6 +1285,8 @@ function installAuthenticatedMocks(options?: { isPlatformAdmin?: boolean }) {
           id: orgAId,
           name: 'Acme Corp',
           slug: 'acme-corp',
+          logoUrl: options?.organizationLogoUrl ?? null,
+          logoUpdatedAt: options?.organizationLogoUrl ? '2026-12-01T00:00:00Z' : null,
           status: 'active',
           isActive: true,
           plan: 'trial',
@@ -1301,6 +1318,7 @@ describe('TimeOS Phase 2 Auth, RBAC & Multi-Tenant App Shell', () => {
   });
 
   afterEach(() => {
+    cleanup();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -1612,6 +1630,7 @@ describe('TimeOS Phase 2 Auth, RBAC & Multi-Tenant App Shell', () => {
     expect(await screen.findByText('Pending Co')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Manage Period' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copy Login Link' })).toBeInTheDocument();
     expect(screen.getByText('pending-cr.pdf (2 KB)')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Register New Client/i }));
@@ -1620,6 +1639,7 @@ describe('TimeOS Phase 2 Auth, RBAC & Multi-Tenant App Shell', () => {
         name: /Register New Client Organization & Compliance Vault/i,
       }),
     ).toBeInTheDocument();
+    expect(screen.getByLabelText(/Company Logo \(PNG, JPG, WebP/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/Commercial Registration \(CR\) \(PDF\)/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/VAT Certificate \(PDF\)/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/National Address \(PDF\)/i)).toBeInTheDocument();
@@ -1636,5 +1656,71 @@ describe('TimeOS Phase 2 Auth, RBAC & Multi-Tenant App Shell', () => {
     expect(
       await screen.findByRole('heading', { name: 'Create Configurable Subscription Plan' }),
     ).toBeInTheDocument();
+  });
+
+  it('displays client company logo on branded login page from ?org slug', async () => {
+    vi.spyOn(supabaseLib, 'isSupabaseConfigured').mockReturnValue(true);
+    vi.spyOn(supabaseLib, 'getSupabaseClient').mockReturnValue({
+      auth: {
+        getSession: vi.fn().mockResolvedValue({ data: { session: null } }),
+        onAuthStateChange: vi.fn().mockReturnValue({
+          data: { subscription: { unsubscribe: vi.fn() } },
+        }),
+        signOut: vi.fn().mockResolvedValue({ error: null }),
+      },
+    } as never);
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/v1/auth/branding?slug=acme-corp')) {
+          return new Response(
+            JSON.stringify({
+              found: true,
+              branding: {
+                name: 'Acme Corp',
+                slug: 'acme-corp',
+                logoUrl: 'https://cdn.example.test/acme-logo.png',
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ found: false, branding: null }), { status: 200 });
+      }),
+    );
+
+    const loginRouter = createTimeOSRouter(
+      createMemoryHistory({ initialEntries: ['/login?org=acme-corp'] }),
+    );
+    render(<App routerInstance={loginRouter} />);
+
+    const loginLogoImgs = await screen.findAllByAltText('Acme Corp logo');
+    expect(loginLogoImgs.length).toBeGreaterThan(0);
+    expect(loginLogoImgs[0]).toHaveAttribute('src', 'https://cdn.example.test/acme-logo.png');
+  });
+
+  it('displays company logo in AppShell and allows logo upload/removal in Settings', async () => {
+    installAuthenticatedMocks({
+      isPlatformAdmin: true,
+      organizationLogoUrl: 'https://cdn.example.test/acme-logo.png',
+    });
+
+    const appRouter = createTimeOSRouter(
+      createMemoryHistory({ initialEntries: ['/settings'] }),
+    );
+    render(<App routerInstance={appRouter} />);
+
+    expect((await screen.findAllByAltText('Acme Corp logo')).length).toBeGreaterThan(0);
+
+    const orgTab = await screen.findByRole('tab', { name: /Organization & Structure/i });
+    fireEvent.mouseDown(orgTab);
+    fireEvent.click(orgTab);
+    expect(
+      await screen.findByRole('heading', { name: /Company Logo & Login Branding/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText(/Edit \/ Replace Logo/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Remove Logo/i })).toBeInTheDocument();
   });
 });

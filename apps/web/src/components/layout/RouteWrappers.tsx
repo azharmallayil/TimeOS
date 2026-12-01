@@ -17,7 +17,7 @@ export function RootLayout() {
   const { status, authContext, apiError, isPasswordRecovery, refreshAuthContext, signOut } =
     useAuth();
 
-  const isPublicPath = PUBLIC_PATHS.includes(pathname);
+  const isPublicPath = PUBLIC_PATHS.includes(pathname) || pathname.startsWith('/login/');
   const isPlatformAdmin = Boolean(authContext?.user?.isPlatformAdmin);
   const needsOnboarding =
     status === 'authenticated' &&
@@ -120,9 +120,19 @@ export function RootLayout() {
 
 export function LoginRouteView() {
   const router = useRouter();
+  const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const searchStr = useRouterState({ select: (state) => state.location.searchStr });
   const { authContext } = useAuth();
+
+  const pathSlug = pathname.startsWith('/login/')
+    ? decodeURIComponent(pathname.slice('/login/'.length).split('/')[0] ?? '').trim()
+    : '';
+  const querySlug = new URLSearchParams(searchStr || '').get('org')?.trim() ?? '';
+  const initialOrgSlug = (pathSlug || querySlug).toLowerCase() || undefined;
+
   return (
     <LoginPage
+      initialOrgSlug={initialOrgSlug}
       onNavigateDashboard={() => {
         const intended =
           typeof window !== 'undefined' ? sessionStorage.getItem('timeos_post_login_path') : null;

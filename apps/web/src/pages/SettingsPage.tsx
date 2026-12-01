@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Monitor, Moon, Server, Shield, Sun } from 'lucide-react';
+import { useCallback, useEffect, useState, type ChangeEvent } from 'react';
+import { Copy, Monitor, Moon, Server, Shield, Sun, Trash2, Upload } from 'lucide-react';
 import type {
   AuditLogEntry,
   Branch,
@@ -23,6 +23,7 @@ import {
   TabsList,
   TabsTrigger,
 } from '@timeos/ui';
+import { CompanyLogo } from '@/components/common/CompanyLogo';
 import { PageHeader } from '@/components/layout/PageHeader';
 import {
   type OrganizationMember,
@@ -30,6 +31,7 @@ import {
   type RoleSummary,
   timeosApi,
 } from '@/lib/api';
+import { readLogoImageAsUploadPayload } from '@/lib/image';
 import { useAuth } from '@/providers/auth-context';
 import { useTheme, type Theme } from '@/providers/theme-context';
 
@@ -96,6 +98,7 @@ export function SettingsPage() {
   const [supportReason, setSupportReason] = useState('');
   const [supportScope, setSupportScope] = useState<SupportAccessScope>('config_read');
   const [supportHours, setSupportHours] = useState('24');
+  const [logoBusy, setLogoBusy] = useState(false);
 
   useEffect(() => {
     if (authContext?.profile) {
@@ -217,6 +220,52 @@ export function SettingsPage() {
       setNotice('Organization settings updated.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to update organization settings');
+    }
+  };
+
+  const handleUploadOrgLogo = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || !accessToken || !orgId || !canManageOrg) return;
+    setLogoBusy(true);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const payload = await readLogoImageAsUploadPayload(file);
+      await timeosApi.uploadCurrentOrganizationLogo(accessToken, orgId, payload);
+      await Promise.all([refreshAuthContext(orgId), loadOrganizationData()]);
+      setNotice('Company logo updated and applied to workspace & login branding.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to upload company logo');
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
+  const handleDeleteOrgLogo = async () => {
+    if (!accessToken || !orgId || !canManageOrg) return;
+    setLogoBusy(true);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      await timeosApi.deleteCurrentOrganizationLogo(accessToken, orgId);
+      await Promise.all([refreshAuthContext(orgId), loadOrganizationData()]);
+      setNotice('Company logo removed.');
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to remove company logo');
+    } finally {
+      setLogoBusy(false);
+    }
+  };
+
+  const handleCopyOrgLoginUrl = async () => {
+    if (!orgSummary?.slug) return;
+    const url = `${window.location.origin}/login?org=${encodeURIComponent(orgSummary.slug)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setNotice(`Copied branded company login link: ${url}`);
+    } catch {
+      setNotice(`Branded company login link: ${url}`);
     }
   };
 
@@ -451,6 +500,84 @@ export function SettingsPage() {
 
         <TabsContent value="organization">
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <GlassPanel
+              className="lg:col-span-12"
+              title="Company Logo & Login Branding"
+              description="Upload or replace your company logo (PNG, JPG, WebP up to 2 MiB). Shown inside your workspace header and on your branded sign-in page."
+            >
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div className="flex items-center gap-3.5">
+                  <CompanyLogo
+                    src={orgSummary?.logoUrl}
+                    name={orgSummary?.name ?? 'Organization'}
+                    size="lg"
+                  />
+                  <div className="space-y-1 text-xs">
+                    <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                      {orgSummary?.name ?? 'Active Organization'}
+                    </p>
+                    <p className="font-mono text-[11px] text-slate-500">
+                      {orgSummary?.slug ? `Login URL: /login?org=${orgSummary.slug}` : 'Loading workspace...'}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {orgSummary?.logoUrl
+                        ? 'Custom company logo active across workspace and client login.'
+                        : 'Using default TimeOS mark until a company logo is uploaded.'}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {orgSummary?.slug && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleCopyOrgLoginUrl()}
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                      Copy Login Link
+                    </Button>
+                  )}
+                  {canManageOrg && (
+                    <>
+                      <label
+                        htmlFor="org-logo-file-input"
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-brand-600 px-3 py-1.5 text-xs font-medium text-white shadow-sm hover:bg-brand-500"
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        {logoBusy
+                          ? 'Uploading...'
+                          : orgSummary?.logoUrl
+                            ? 'Edit / Replace Logo'
+                            : 'Upload Logo'}
+                      </label>
+                      <input
+                        id="org-logo-file-input"
+                        type="file"
+                        disabled={logoBusy}
+                        accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                        className="sr-only"
+                        onChange={(e) => void handleUploadOrgLogo(e)}
+                      />
+                      {orgSummary?.logoUrl && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={logoBusy}
+                          onClick={() => void handleDeleteOrgLogo()}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-rose-500" />
+                          Remove Logo
+                        </Button>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+            </GlassPanel>
+
             <GlassPanel
               className="lg:col-span-12"
               title="Organization Settings"

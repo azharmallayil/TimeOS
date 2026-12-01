@@ -46,6 +46,12 @@ const loginRoute = createRoute({
   component: LoginRouteView,
 });
 
+const loginSlugRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/login/$slug',
+  component: LoginRouteView,
+});
+
 const resetPasswordRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/reset-password',
@@ -157,6 +163,7 @@ const mobileRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   indexRoute,
   loginRoute,
+  loginSlugRoute,
   resetPasswordRoute,
   acceptInviteRoute,
   onboardingRoute,

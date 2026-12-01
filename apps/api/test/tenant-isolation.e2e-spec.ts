@@ -103,6 +103,14 @@ const TOKENS: Record<string, FakeTokenRecord> = {
 interface FakePlatformStore {
   docsById: Map<string, Record<string, unknown>>;
   docBytesByPath: Map<string, Buffer>;
+  orgLogo: {
+    logo_bucket: string | null;
+    logo_path: string | null;
+    logo_mime_type: string | null;
+    logo_url: string | null;
+    logo_updated_at: string | null;
+  };
+  adminEnabled: boolean;
 }
 
 function createFakeUserClient(
@@ -220,6 +228,7 @@ function createFakeUserClient(
               id: ORG_A_ID,
               name: 'Org Alpha',
               slug: 'org-alpha',
+              logo_url: store.orgLogo.logo_url,
               is_active: true,
               status: 'active',
             },
@@ -242,8 +251,17 @@ function createFakeUserClient(
         );
       }
       if (table === 'organizations') {
-        if (filters.slug) {
-          return queryResult(filters.slug === 'org-alpha' ? { id: ORG_A_ID } : null);
+        if (mode === 'update' && payload && typeof payload === 'object') {
+          const upd = payload as Record<string, unknown>;
+          if ('logo_url' in upd) {
+            store.orgLogo = {
+              logo_bucket: (upd.logo_bucket as string | null) ?? null,
+              logo_path: (upd.logo_path as string | null) ?? null,
+              logo_mime_type: (upd.logo_mime_type as string | null) ?? null,
+              logo_url: (upd.logo_url as string | null) ?? null,
+              logo_updated_at: (upd.logo_updated_at as string | null) ?? null,
+            };
+          }
         }
         const orgRow = {
           id: ORG_A_ID,
@@ -253,6 +271,7 @@ function createFakeUserClient(
           is_active: true,
           contact_email: 'admin-a@acme.test',
           country_code: 'SA',
+          ...store.orgLogo,
           suspension_reason: null,
           last_activity_at: null,
           approved_at: null,
@@ -260,6 +279,9 @@ function createFakeUserClient(
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
         };
+        if (filters.slug) {
+          return queryResult(filters.slug === 'org-alpha' ? orgRow : null);
+        }
         return queryResult(filters.id ? orgRow : [orgRow]);
       }
       if (table === 'roles') {
@@ -458,6 +480,14 @@ describe('Phase 2 HTTP Tenant Isolation, Auth & RBAC (e2e)', () => {
   const fakePlatformStore: FakePlatformStore = {
     docsById: new Map<string, Record<string, unknown>>(),
     docBytesByPath: new Map<string, Buffer>(),
+    orgLogo: {
+      logo_bucket: null,
+      logo_path: null,
+      logo_mime_type: null,
+      logo_url: null,
+      logo_updated_at: null,
+    },
+    adminEnabled: false,
   };
 
   beforeAll(async () => {
@@ -473,7 +503,9 @@ describe('Phase 2 HTTP Tenant Isolation, Auth & RBAC (e2e)', () => {
       },
       createUserClient: (token: string) =>
         createFakeUserClient(TOKENS[token], capturedInserts, fakePlatformStore),
-      hasAdminClient: () => false,
+      hasAdminClient: () => fakePlatformStore.adminEnabled,
+      getAdminClient: () =>
+        createFakeUserClient(TOKENS['token-platform-owner'], capturedInserts, fakePlatformStore),
     };
 
     const moduleRef = await Test.createTestingModule({
@@ -1342,6 +1374,131 @@ describe('Phase 2 HTTP Tenant Isolation, Auth & RBAC (e2e)', () => {
     expect(usersRes.status).toBe(200);
     const usersText = await usersRes.text();
     expect(usersText).not.toContain('password');
+  });
+
+  it('uploads, updates, removes client company logos and serves public login branding securely (e2e)', async () => {
+    fakePlatformStore.adminEnabled = true;
+    try {
+      const pngBytes = Buffer.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+        0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+      ]);
+
+      // Employee role without organizations.manage cannot change logo
+      const empDenied = await fetch(`${baseUrl}/api/v1/organizations/current/logo`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer token-employee-a',
+          'x-organization-id': ORG_A_ID,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          fileName: 'logo.png',
+          mimeType: 'image/png',
+          contentBase64: pngBytes.toString('base64'),
+        }),
+      });
+      expect(empDenied.status).toBe(403);
+
+      // Script/SVG disguised as PNG is rejected
+      const fakePngDenied = await fetch(`${baseUrl}/api/v1/organizations/current/logo`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer token-admin-a',
+          'x-organization-id': ORG_A_ID,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          fileName: 'xss.png',
+          mimeType: 'image/png',
+          contentBase64: Buffer.from('<svg onload="alert(1)"/>').toString('base64'),
+        }),
+      });
+      expect(fakePngDenied.status).toBe(400);
+
+      // Platform admin uploads logo for Org Alpha
+      const platformUploadRes = await fetch(
+        `${baseUrl}/api/v1/platform/organizations/${ORG_A_ID}/logo`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer token-platform-owner',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            fileName: 'org-alpha-logo.png',
+            mimeType: 'image/png',
+            contentBase64: pngBytes.toString('base64'),
+          }),
+        },
+      );
+      expect(platformUploadRes.status).toBe(201);
+      const uploadedJson = (await platformUploadRes.json()) as { logoUrl: string };
+      expect(uploadedJson.logoUrl).toContain('/api/v1/auth/branding/logo/org-alpha');
+
+      // Unauthenticated public login lookup returns company name & logo without PII
+      const publicBrandRes = await fetch(`${baseUrl}/api/v1/auth/branding?slug=org-alpha`);
+      expect(publicBrandRes.status).toBe(200);
+      const brandBody = (await publicBrandRes.json()) as {
+        found: boolean;
+        branding: { name: string; slug: string; logoUrl: string | null } | null;
+      };
+      expect(brandBody.found).toBe(true);
+      expect(brandBody.branding?.name).toBe('Org Alpha');
+      expect(brandBody.branding?.logoUrl).toBe(uploadedJson.logoUrl);
+
+      // Raw image endpoint returns cross-origin safe headers
+      const rawLogoRes = await fetch(`${baseUrl}${uploadedJson.logoUrl}`);
+      expect(rawLogoRes.status).toBe(200);
+      expect(rawLogoRes.headers.get('content-type')).toContain('image/png');
+      expect(rawLogoRes.headers.get('cross-origin-resource-policy')).toBe('cross-origin');
+
+      // Unknown slug returns clean 200 found:false
+      const unknownBrandRes = await fetch(`${baseUrl}/api/v1/auth/branding?slug=unknown-tenant`);
+      expect(unknownBrandRes.status).toBe(200);
+      expect(((await unknownBrandRes.json()) as { found: boolean }).found).toBe(false);
+
+      // Authenticated /auth/me includes organizationLogoUrl on membership
+      const meRes = await fetch(`${baseUrl}/api/v1/auth/me`, {
+        headers: { Authorization: 'Bearer token-admin-a' },
+      });
+      expect(meRes.status).toBe(200);
+      const meJson = (await meRes.json()) as {
+        activeMembership: { organizationLogoUrl?: string | null };
+      };
+      expect(meJson.activeMembership.organizationLogoUrl).toBe(uploadedJson.logoUrl);
+
+      // Company admin updates logo via Settings endpoint, then removes it
+      const jpgBytes = Buffer.from([
+        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+      ]);
+      const orgEditRes = await fetch(`${baseUrl}/api/v1/organizations/current/logo`, {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer token-admin-a',
+          'x-organization-id': ORG_A_ID,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          fileName: 'updated-logo.jpg',
+          mimeType: 'image/jpeg',
+          contentBase64: jpgBytes.toString('base64'),
+        }),
+      });
+      expect(orgEditRes.status).toBe(201);
+
+      const deleteLogoRes = await fetch(`${baseUrl}/api/v1/organizations/current/logo`, {
+        method: 'DELETE',
+        headers: {
+          Authorization: 'Bearer token-admin-a',
+          'x-organization-id': ORG_A_ID,
+        },
+      });
+      expect(deleteLogoRes.status).toBe(200);
+      expect(((await deleteLogoRes.json()) as { logoUrl: string | null }).logoUrl).toBeNull();
+    } finally {
+      fakePlatformStore.adminEnabled = false;
+    }
   });
 
   it(

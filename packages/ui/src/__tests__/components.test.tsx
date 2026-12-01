@@ -12,6 +12,7 @@ import {
   GlassCard,
   GlassMetricCard,
   GlassPanel,
+  GlassSidebar,
   LoadingState,
   SearchInput,
   StatusIndicator,
@@ -102,5 +103,22 @@ describe('@timeos/ui', () => {
     expect(html).toContain('Awaiting punches');
     expect(html).toContain('Connection timed out');
     expect(html).toContain('ETIMEDOUT');
+
+    const sidebarHtml = renderToStaticMarkup(
+      <GlassSidebar
+        brandName="Acme Logistics"
+        brandTagline="TimeOS Cloud"
+        brandLogoUrl="https://cdn.example/acme-logo.png"
+        sections={[]}
+        activePath="/dashboard"
+        onNavigate={vi.fn()}
+        collapsed={false}
+        onToggleCollapse={vi.fn()}
+        mobileOpen={false}
+        onCloseMobile={vi.fn()}
+      />,
+    );
+    expect(sidebarHtml).toContain('https://cdn.example/acme-logo.png');
+    expect(sidebarHtml).toContain('Acme Logistics logo');
   });
 });

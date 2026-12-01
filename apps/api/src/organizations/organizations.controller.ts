@@ -12,6 +12,7 @@ import {
   registerOrganizationPendingSchema,
   switchOrganizationSchema,
   updateOrganizationSettingsSchema,
+  uploadOrganizationLogoSchema,
   uuidSchema,
   type CreateBranchInput,
   type CreateCostCenterInput,
@@ -22,6 +23,7 @@ import {
   type RegisterOrganizationPendingInput,
   type SwitchOrganizationInput,
   type UpdateOrganizationSettingsInput,
+  type UploadOrganizationLogoInput,
 } from '@timeos/validation';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
 import { RequirePermissions } from '../auth/decorators/require-permissions.decorator';
@@ -108,6 +110,29 @@ export class OrganizationsController {
     body: UpdateOrganizationSettingsInput,
   ) {
     return this.organizationsService.updateCurrentSettings(supabase, authContext, body);
+  }
+
+  @Post('current/logo')
+  @UseGuards(OrganizationGuard, PermissionsGuard)
+  @RequirePermissions('organizations.manage')
+  @ApiOperation({ summary: 'Upload or replace active organization company logo (PNG, JPEG, WebP)' })
+  uploadCurrentLogo(
+    @UserSupabase() supabase: TypedSupabaseClient,
+    @CurrentUser() authContext: AuthContext,
+    @Body(new ZodValidationPipe(uploadOrganizationLogoSchema)) body: UploadOrganizationLogoInput,
+  ) {
+    return this.organizationsService.uploadCurrentLogo(supabase, authContext, body);
+  }
+
+  @Delete('current/logo')
+  @UseGuards(OrganizationGuard, PermissionsGuard)
+  @RequirePermissions('organizations.manage')
+  @ApiOperation({ summary: 'Remove active organization company logo' })
+  deleteCurrentLogo(
+    @UserSupabase() supabase: TypedSupabaseClient,
+    @CurrentUser() authContext: AuthContext,
+  ) {
+    return this.organizationsService.deleteCurrentLogo(supabase, authContext);
   }
 
   @Get('current/branches')

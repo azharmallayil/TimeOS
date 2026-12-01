@@ -358,6 +358,9 @@ function makeSaasStub(overrides?: {
             for (const p of paths) storageObjects.delete(p);
             return { data: [], error: null };
           },
+          getPublicUrl: (path: string) => ({
+            data: { publicUrl: `https://cdn.example.test/organization-logos/${path}` },
+          }),
         }),
       },
     } as unknown as TypedSupabaseClient,
@@ -529,5 +532,23 @@ describe('Phase 9 Subscription Enforcement & Platform Governance', () => {
     );
     expect(resetResult.sent).toBe(true);
     expect(adminStub.authResetCalls).toContain('existing@acme.test');
+
+    const webpPayload = Buffer.from([
+      0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00,
+      0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
+    ]);
+    const logoUpdated = await adminPlatform.uploadClientLogo(adminStub.client, owner, ORG_ID, {
+      fileName: 'acme-brand.webp',
+      mimeType: 'image/webp',
+      contentBase64: webpPayload.toString('base64'),
+    });
+    expect(logoUpdated.logoMimeType).toBe('image/webp');
+    expect(logoUpdated.logoUrl).toContain('https://cdn.example.test/organization-logos/');
+
+    const tenantsWithLogo = await adminPlatform.listTenants(adminStub.client);
+    expect(tenantsWithLogo[0]?.logoUrl).toBe(logoUpdated.logoUrl);
+
+    const logoCleared = await adminPlatform.deleteClientLogo(adminStub.client, owner, ORG_ID);
+    expect(logoCleared.logoUrl).toBeNull();
   });
 });

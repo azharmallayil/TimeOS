@@ -35,6 +35,8 @@ import {
   StatusIndicator,
   type SidebarNavSection,
 } from '@timeos/ui';
+import { CompanyLogo } from '@/components/common/CompanyLogo';
+import { resolveAssetUrl } from '@/lib/api';
 import { useAuth } from '@/providers/auth-context';
 import { useTheme, type Theme } from '@/providers/theme-context';
 
@@ -242,12 +244,13 @@ export function AppShell({ activePath, onNavigate, children }: AppShellProps) {
       id: m.organizationId,
       label: m.organizationName,
       description: m.roleName,
-      icon:
-        m.organizationId === authContext?.activeOrganizationId ? (
-          <Check className="h-4 w-4 text-brand-600" />
-        ) : (
-          <Building2 className="h-4 w-4" />
-        ),
+      icon: m.organizationLogoUrl ? (
+        <CompanyLogo src={m.organizationLogoUrl} name={m.organizationName} size="xs" />
+      ) : m.organizationId === authContext?.activeOrganizationId ? (
+        <Check className="h-4 w-4 text-brand-600" />
+      ) : (
+        <Building2 className="h-4 w-4" />
+      ),
       onSelect: () => {
         if (m.organizationId !== authContext?.activeOrganizationId) {
           void switchOrganization(m.organizationId);
@@ -298,6 +301,9 @@ export function AppShell({ activePath, onNavigate, children }: AppShellProps) {
   return (
     <div className="timeos-canvas flex min-h-screen text-slate-900 dark:text-slate-100">
       <GlassSidebar
+        brandName={activeMembership?.organizationName ?? 'TimeOS'}
+        brandTagline={activeMembership ? 'TimeOS Workforce Cloud' : 'Workforce Cloud'}
+        brandLogoUrl={resolveAssetUrl(activeMembership?.organizationLogoUrl)}
         sections={sections}
         activePath={activePath}
         onNavigate={onNavigate}
@@ -339,7 +345,11 @@ export function AppShell({ activePath, onNavigate, children }: AppShellProps) {
                     aria-label="Company selector"
                     className="inline-flex h-9 items-center gap-2 rounded-xl border border-slate-200/85 bg-white/75 px-3 text-xs font-medium text-slate-700 hover:bg-white dark:border-white/10 dark:bg-slate-900/70 dark:text-slate-200 dark:hover:bg-slate-900"
                   >
-                    <Building2 className="h-3.5 w-3.5 text-brand-600 dark:text-brand-400" />
+                    <CompanyLogo
+                      src={activeMembership?.organizationLogoUrl}
+                      name={activeMembership?.organizationName ?? 'TimeOS'}
+                      size="xs"
+                    />
                     <span className="hidden sm:inline max-w-[140px] truncate">
                       {activeMembership?.organizationName ?? 'Select Company'}
                     </span>

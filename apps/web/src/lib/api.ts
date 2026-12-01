@@ -49,6 +49,7 @@ import type {
   NotificationProviderConfigRecord,
   NotificationTemplateRecord,
   OrganizationInvitation,
+  OrganizationLogoUpdateResultDto,
   OrganizationUsageSnapshotRecord,
   OvertimeComparisonRecord,
   OvertimeRequestRecord,
@@ -63,6 +64,7 @@ import type {
   PlatformSystemHealthDto,
   PlatformTenantSummaryDto,
   PlatformUserDirectoryItemDto,
+  PublicOrganizationBrandingDto,
   ReportCatalogItem,
   ReportDataset,
   ReportExportJobRecord,
@@ -153,6 +155,7 @@ import type {
   UpdateWebhookSubscriptionInput,
   UploadClientDocumentInput,
   UploadEmployeeDocumentPdfInput,
+  UploadOrganizationLogoInput,
   UpsertNotificationTemplateInput,
   UpsertPayrollPolicyInput,
 } from '@timeos/validation';
@@ -172,6 +175,8 @@ export interface OrganizationSummary {
   id: string;
   name: string;
   slug: string;
+  logoUrl: string | null;
+  logoUpdatedAt: Date | string | null;
   status: string;
   isActive: boolean;
   plan: string;
@@ -225,18 +230,28 @@ export interface PaginatedResponse<T> {
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 
+/** Resolves relative `/api/...` asset URLs against `VITE_API_BASE_URL` while keeping absolute URLs intact. */
+export function resolveAssetUrl(url: string | null | undefined): string | null {
+  if (!url) return null;
+  if (url.startsWith('/api/')) {
+    return `${API_BASE_URL}${url}`;
+  }
+  return url;
+}
+
 async function apiRequest<T>(
   path: string,
   options: {
     method?: string;
-    token: string;
+    token?: string;
     organizationId?: string | null;
     body?: unknown;
-  },
+  } = {},
 ): Promise<T> {
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${options.token}`,
-  };
+  const headers: Record<string, string> = {};
+  if (options.token) {
+    headers.Authorization = `Bearer ${options.token}`;
+  }
   if (options.organizationId) {
     headers['x-organization-id'] = options.organizationId;
   }
@@ -332,6 +347,13 @@ export const timeosApi = {
     return apiRequest<AuthContext>('/auth/me', { token, organizationId });
   },
 
+  getPublicOrganizationBranding(
+    slug: string,
+  ): Promise<{ found: boolean; branding: PublicOrganizationBrandingDto | null }> {
+    const clean = encodeURIComponent(slug.trim().toLowerCase());
+    return apiRequest(`/auth/branding?slug=${clean}`);
+  },
+
   createOrganization(
     token: string,
     body: CreateOrganizationInput,
@@ -372,6 +394,30 @@ export const timeosApi = {
       token,
       organizationId,
       body,
+    });
+  },
+
+  uploadCurrentOrganizationLogo(
+    token: string,
+    organizationId: string,
+    body: UploadOrganizationLogoInput,
+  ): Promise<OrganizationLogoUpdateResultDto> {
+    return apiRequest('/organizations/current/logo', {
+      method: 'POST',
+      token,
+      organizationId,
+      body,
+    });
+  },
+
+  deleteCurrentOrganizationLogo(
+    token: string,
+    organizationId: string,
+  ): Promise<OrganizationLogoUpdateResultDto> {
+    return apiRequest('/organizations/current/logo', {
+      method: 'DELETE',
+      token,
+      organizationId,
     });
   },
 
@@ -2235,6 +2281,28 @@ export const timeosApi = {
   ): Promise<{ userId: string; email: string; sent: boolean }> {
     return apiRequest(`/platform/users/${userId}/password-reset`, {
       method: 'POST',
+      token,
+    });
+  },
+
+  uploadPlatformClientLogo(
+    token: string,
+    organizationId: string,
+    body: UploadOrganizationLogoInput,
+  ): Promise<OrganizationLogoUpdateResultDto> {
+    return apiRequest(`/platform/organizations/${organizationId}/logo`, {
+      method: 'POST',
+      token,
+      body,
+    });
+  },
+
+  deletePlatformClientLogo(
+    token: string,
+    organizationId: string,
+  ): Promise<OrganizationLogoUpdateResultDto> {
+    return apiRequest(`/platform/organizations/${organizationId}/logo`, {
+      method: 'DELETE',
       token,
     });
   },

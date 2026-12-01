@@ -49,6 +49,14 @@ test.describe('TimeOS Phase 2 Auth Guard & Public Routes Browser Suite', () => {
       page.getByRole('heading', { name: 'Accept Organization Invitation' }),
     ).toBeVisible();
 
+    await page.goto('/login?org=acme-corp');
+    await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
+    await expect(page.getByLabel(/Organization Slug/i)).toHaveValue('acme-corp');
+
+    await page.goto('/login/beta-logistics');
+    await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
+    await expect(page.getByLabel(/Organization Slug/i)).toHaveValue('beta-logistics');
+
     expect(consoleErrors, `Browser console errors: ${consoleErrors.join('; ')}`).toEqual([]);
     expect(pageErrors, `Uncaught page errors: ${pageErrors.join('; ')}`).toEqual([]);
   });

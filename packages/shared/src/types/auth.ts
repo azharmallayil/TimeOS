@@ -55,6 +55,7 @@ export interface OrganizationMembership {
   organizationId: string;
   organizationName: string;
   organizationSlug: string;
+  organizationLogoUrl?: string | null;
   roleCode: UserRole | string;
   roleName: string;
   hierarchyLevel: number;

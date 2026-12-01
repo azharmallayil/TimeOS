@@ -3119,6 +3119,11 @@ export type Database = {
           id: string
           is_active: boolean
           last_activity_at: string | null
+          logo_bucket: string | null
+          logo_mime_type: string | null
+          logo_path: string | null
+          logo_updated_at: string | null
+          logo_url: string | null
           name: string
           slug: string
           status: string
@@ -3137,6 +3142,11 @@ export type Database = {
           id?: string
           is_active?: boolean
           last_activity_at?: string | null
+          logo_bucket?: string | null
+          logo_mime_type?: string | null
+          logo_path?: string | null
+          logo_updated_at?: string | null
+          logo_url?: string | null
           name: string
           slug: string
           status?: string
@@ -3155,6 +3165,11 @@ export type Database = {
           id?: string
           is_active?: boolean
           last_activity_at?: string | null
+          logo_bucket?: string | null
+          logo_mime_type?: string | null
+          logo_path?: string | null
+          logo_updated_at?: string | null
+          logo_url?: string | null
           name?: string
           slug?: string
           status?: string

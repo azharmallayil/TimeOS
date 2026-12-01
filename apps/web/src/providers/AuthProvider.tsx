@@ -6,6 +6,7 @@ import { getSupabaseClient } from '@/lib/supabase';
 import { AuthReactContext, type AuthStatus } from '@/providers/auth-context';
 
 const ACTIVE_ORG_STORAGE_KEY = 'timeos-active-org-id';
+export const LAST_LOGIN_ORG_SLUG_KEY = 'timeos-last-org-slug';
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>('loading');
@@ -50,6 +51,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
 
         setAuthContext(resolved);
+        if (resolved.activeMembership?.organizationSlug) {
+          localStorage.setItem(LAST_LOGIN_ORG_SLUG_KEY, resolved.activeMembership.organizationSlug);
+        }
         if (resolved.activeOrganizationId) {
           localStorage.setItem(ACTIVE_ORG_STORAGE_KEY, resolved.activeOrganizationId);
           const orgBranches = await timeosApi.listBranches(

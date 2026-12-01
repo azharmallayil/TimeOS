@@ -12,6 +12,7 @@ import {
   normalizeOrganizationModules,
   type AuthContext,
   type OrganizationLifecycleStatus,
+  type OrganizationLogoUpdateResultDto,
   type OrganizationUsageSnapshotRecord,
   type PlanBillingModel,
   type PlatformAuditLogRecord,
@@ -38,7 +39,12 @@ import type {
   UpdateSubscriptionPlanInput,
   UpdateTenantSubscriptionInput,
   UploadClientDocumentInput,
+  UploadOrganizationLogoInput,
 } from '@timeos/validation';
+import {
+  clearOrganizationLogo,
+  upsertOrganizationLogo,
+} from '../common/storage/organization-logo.helper';
 import {
   downloadPdfFromStorageBucket,
   removePdfFromStorageBucket,
@@ -350,6 +356,8 @@ export class PlatformService {
         id: org.id,
         name: org.name,
         slug: org.slug,
+        logoUrl: org.logo_url ?? null,
+        logoUpdatedAt: org.logo_updated_at ? new Date(org.logo_updated_at) : null,
         status: effectiveStatus,
         isActive: effectiveIsActive,
         contactEmail: org.contact_email,
@@ -1428,6 +1436,53 @@ export class PlatformService {
       fileName: doc.file_name,
       mimeType: 'application/pdf',
     };
+  }
+
+  async uploadClientLogo(
+    supabase: TypedSupabaseClient,
+    authContext: AuthContext,
+    organizationId: string,
+    input: UploadOrganizationLogoInput,
+  ): Promise<OrganizationLogoUpdateResultDto> {
+    const client = this.getClient(supabase);
+    const result = await upsertOrganizationLogo(client, organizationId, input);
+
+    await this.logPlatformAction(client, {
+      actor: authContext.user,
+      action: 'platform.client_logo_updated',
+      targetOrganizationId: organizationId,
+      targetEntityType: 'organization',
+      targetEntityId: organizationId,
+      summary: `Updated company logo for '${result.name}' (${input.fileName})`,
+      metadata: {
+        fileName: input.fileName,
+        mimeType: result.logoMimeType,
+        logoUrl: result.logoUrl,
+      },
+    });
+
+    return result;
+  }
+
+  async deleteClientLogo(
+    supabase: TypedSupabaseClient,
+    authContext: AuthContext,
+    organizationId: string,
+  ): Promise<OrganizationLogoUpdateResultDto> {
+    const client = this.getClient(supabase);
+    const result = await clearOrganizationLogo(client, organizationId);
+
+    await this.logPlatformAction(client, {
+      actor: authContext.user,
+      action: 'platform.client_logo_removed',
+      targetOrganizationId: organizationId,
+      targetEntityType: 'organization',
+      targetEntityId: organizationId,
+      summary: `Removed company logo for '${result.name}'`,
+      metadata: {},
+    });
+
+    return result;
   }
 
   async listUsers(supabase: TypedSupabaseClient): Promise<PlatformUserDirectoryItemDto[]> {

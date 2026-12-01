@@ -15,6 +15,7 @@ import {
   type Department,
   type Location,
   type OrganizationFeatures,
+  type OrganizationLogoUpdateResultDto,
   type PlanBillingModel,
   type SubscriptionPlanRecord,
   type SupportAccessGrantRecord,
@@ -31,14 +32,22 @@ import type {
   CreateSupportGrantInput,
   RegisterOrganizationPendingInput,
   UpdateOrganizationSettingsInput,
+  UploadOrganizationLogoInput,
 } from '@timeos/validation';
 import { AuditService } from '../audit/audit.service';
+import {
+  clearOrganizationLogo,
+  upsertOrganizationLogo,
+} from '../common/storage/organization-logo.helper';
 import { SubscriptionEnforcementService } from '../platform/subscription-enforcement.service';
+import { SupabaseService } from '../supabase/supabase.service';
 
 export interface OrganizationSummaryDto {
   id: string;
   name: string;
   slug: string;
+  logoUrl: string | null;
+  logoUpdatedAt: Date | null;
   status: string;
   isActive: boolean;
   plan: OrganizationPlan | string;
@@ -106,7 +115,12 @@ export class OrganizationsService {
   constructor(
     private readonly auditService: AuditService,
     @Optional() private readonly subscriptionEnforcement?: SubscriptionEnforcementService,
+    @Optional() private readonly supabaseService?: SupabaseService,
   ) {}
+
+  private getStorageClient(fallback: TypedSupabaseClient): TypedSupabaseClient {
+    return this.supabaseService?.hasAdminClient() ? this.supabaseService.getAdminClient() : fallback;
+  }
 
   async createOrganization(
     supabase: TypedSupabaseClient,
@@ -172,7 +186,7 @@ export class OrganizationsService {
     const [orgRes, settingsRes, subRes] = await Promise.all([
       supabase
         .from('organizations')
-        .select('id, name, slug, status, is_active, created_at, updated_at')
+        .select('id, name, slug, status, is_active, logo_url, logo_updated_at, created_at, updated_at')
         .eq('id', organizationId)
         .maybeSingle(),
       supabase
@@ -222,6 +236,8 @@ export class OrganizationsService {
       id: orgRes.data.id,
       name: orgRes.data.name,
       slug: orgRes.data.slug,
+      logoUrl: orgRes.data.logo_url ?? null,
+      logoUpdatedAt: orgRes.data.logo_updated_at ? new Date(orgRes.data.logo_updated_at) : null,
       status: orgRes.data.status,
       isActive: orgRes.data.is_active,
       plan: plan?.code ?? OrganizationPlan.TRIAL,
@@ -286,6 +302,51 @@ export class OrganizationsService {
     });
 
     return this.getCurrentOrganization(supabase, organizationId);
+  }
+
+  async uploadCurrentLogo(
+    supabase: TypedSupabaseClient,
+    authContext: AuthContext,
+    input: UploadOrganizationLogoInput,
+  ): Promise<OrganizationLogoUpdateResultDto> {
+    const organizationId = authContext.activeOrganizationId as string;
+    const storageClient = this.getStorageClient(supabase);
+    const result = await upsertOrganizationLogo(storageClient, organizationId, input);
+
+    await this.auditService.logAction(supabase, {
+      organizationId,
+      actorUserId: authContext.user.id,
+      action: 'organization.logo_updated',
+      entityType: 'organization',
+      entityId: organizationId,
+      metadata: {
+        fileName: input.fileName,
+        mimeType: result.logoMimeType,
+        logoUrl: result.logoUrl,
+      },
+    });
+
+    return result;
+  }
+
+  async deleteCurrentLogo(
+    supabase: TypedSupabaseClient,
+    authContext: AuthContext,
+  ): Promise<OrganizationLogoUpdateResultDto> {
+    const organizationId = authContext.activeOrganizationId as string;
+    const storageClient = this.getStorageClient(supabase);
+    const result = await clearOrganizationLogo(storageClient, organizationId);
+
+    await this.auditService.logAction(supabase, {
+      organizationId,
+      actorUserId: authContext.user.id,
+      action: 'organization.logo_removed',
+      entityType: 'organization',
+      entityId: organizationId,
+      metadata: {},
+    });
+
+    return result;
   }
 
   async listBranches(supabase: TypedSupabaseClient, authContext: AuthContext): Promise<Branch[]> {

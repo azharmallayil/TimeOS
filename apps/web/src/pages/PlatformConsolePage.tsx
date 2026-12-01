@@ -3,11 +3,13 @@ import {
   Activity,
   CalendarClock,
   CheckCircle2,
+  Copy,
   Crown,
   Database,
   Download,
   Eye,
   FileText,
+  Image as ImageIcon,
   KeyRound,
   Layers,
   Lock,
@@ -17,6 +19,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sliders,
+  Trash2,
   Upload,
   Users,
 } from 'lucide-react';
@@ -36,7 +39,7 @@ import {
   type SupportAccessGrantRecord,
   type TenantSubscriptionStatus,
 } from '@timeos/shared';
-import type { UploadClientDocumentInput } from '@timeos/validation';
+import type { UploadClientDocumentInput, UploadOrganizationLogoInput } from '@timeos/validation';
 import {
   Badge,
   Button,
@@ -53,9 +56,11 @@ import {
   TabsList,
   TabsTrigger,
 } from '@timeos/ui';
+import { CompanyLogo } from '@/components/common/CompanyLogo';
 import { PdfPreviewModal } from '@/components/common/PdfPreviewModal';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { timeosApi } from '@/lib/api';
+import { readLogoImageAsUploadPayload } from '@/lib/image';
 import { formatPdfSizeKb, readPdfFileAsUploadPayload, triggerPdfBlobDownload } from '@/lib/pdf';
 import { useAuth } from '@/providers/auth-context';
 
@@ -129,6 +134,8 @@ export function PlatformConsolePage() {
   const [clientPdfFiles, setClientPdfFiles] = useState<
     Partial<Record<PlatformClientDocumentType, File | null>>
   >({});
+  const [clientLogoFile, setClientLogoFile] = useState<File | null>(null);
+  const [clientLogoPreviewUrl, setClientLogoPreviewUrl] = useState<string | null>(null);
 
   // Per-tenant subscription period editor state
   const [editingSubTenant, setEditingSubTenant] = useState<PlatformTenantSummaryDto | null>(null);
@@ -187,6 +194,14 @@ export function PlatformConsolePage() {
       }
     };
   }, [previewDoc]);
+
+  useEffect(() => {
+    return () => {
+      if (clientLogoPreviewUrl) {
+        URL.revokeObjectURL(clientLogoPreviewUrl);
+      }
+    };
+  }, [clientLogoPreviewUrl]);
 
   const loadConsole = useCallback(async () => {
     if (!accessToken || !isPlatformAdmin) return;
@@ -256,7 +271,7 @@ export function PlatformConsolePage() {
       const durationNum =
         !endsIso && Number(clientDurationDays) > 0 ? Number(clientDurationDays) : undefined;
 
-      // Read any attached compliance PDFs locally before creating the client so invalid files fail fast
+      // Read any attached compliance PDFs & company logo locally before creating client so invalid files fail fast
       const pendingUploads: UploadClientDocumentInput[] = [];
       for (const docType of DOC_TYPES) {
         const file = clientPdfFiles[docType];
@@ -267,6 +282,9 @@ export function PlatformConsolePage() {
           });
         }
       }
+      const pendingLogo: UploadOrganizationLogoInput | null = clientLogoFile
+        ? await readLogoImageAsUploadPayload(clientLogoFile)
+        : null;
 
       const created = await timeosApi.registerPlatformClient(accessToken, {
         name: clientName.trim(),
@@ -284,6 +302,10 @@ export function PlatformConsolePage() {
         autoSuspendOnExpiry: clientAutoSuspend,
       });
 
+      if (pendingLogo) {
+        await timeosApi.uploadPlatformClientLogo(accessToken, created.organizationId, pendingLogo);
+      }
+
       for (const uploadPayload of pendingUploads) {
         await timeosApi.uploadPlatformClientDocument(
           accessToken,
@@ -300,10 +322,12 @@ export function PlatformConsolePage() {
       setAdminEmail('');
       setAdminPassword('');
       setClientPdfFiles({});
+      setClientLogoFile(null);
+      setClientLogoPreviewUrl(null);
       setClientEndsAtDate('');
       setShowRegisterForm(false);
       setNotice(
-        `Registered client '${created.name}' (${created.slug}) with admin ${created.adminEmail}${pendingUploads.length > 0 ? ` and ${pendingUploads.length} compliance PDF(s)` : ''}.`,
+        `Registered client '${created.name}' (${created.slug}) with admin ${created.adminEmail}${pendingLogo ? ', company logo,' : ''}${pendingUploads.length > 0 ? ` and ${pendingUploads.length} compliance PDF(s)` : ''}.`,
       );
       await loadConsole();
     } catch (err) {
@@ -427,6 +451,55 @@ export function PlatformConsolePage() {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to download PDF');
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleQuickUploadLogo = async (
+    orgId: string,
+    orgName: string,
+    e: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !accessToken) return;
+    setBusyId(`logo-${orgId}`);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      const payload = await readLogoImageAsUploadPayload(file);
+      await timeosApi.uploadPlatformClientLogo(accessToken, orgId, payload);
+      setNotice(`Updated company logo for '${orgName}'.`);
+      await loadConsole();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Company logo upload failed');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDeleteClientLogo = async (orgId: string, orgName: string) => {
+    if (!accessToken) return;
+    setBusyId(`logo-del-${orgId}`);
+    setErrorMsg(null);
+    setNotice(null);
+    try {
+      await timeosApi.deletePlatformClientLogo(accessToken, orgId);
+      setNotice(`Removed company logo for '${orgName}'.`);
+      await loadConsole();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to remove company logo');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCopyClientLoginUrl = async (slug: string, name: string) => {
+    const url = `${window.location.origin}/login?org=${encodeURIComponent(slug)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setNotice(`Copied branded login link for '${name}': ${url}`);
+    } catch {
+      setNotice(`Branded login link for '${name}': ${url}`);
     }
   };
 
@@ -829,6 +902,47 @@ export function PlatformConsolePage() {
               </label>
             </div>
 
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200/80 bg-white/55 p-3 dark:border-white/10 dark:bg-slate-900/40">
+              <CompanyLogo
+                src={clientLogoPreviewUrl}
+                name={clientName || 'Client Logo'}
+                size="md"
+              />
+              <div className="min-w-0 flex-1 space-y-1">
+                <Label htmlFor="reg-client-logo">Company Logo (PNG, JPG, WebP · Optional)</Label>
+                <input
+                  id="reg-client-logo"
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] ?? null;
+                    setClientLogoFile(file);
+                    setClientLogoPreviewUrl(file ? URL.createObjectURL(file) : null);
+                  }}
+                  className="block w-full text-[11px] text-slate-600 file:mr-2 file:rounded-lg file:border-0 file:bg-brand-600 file:px-2.5 file:py-1 file:text-[11px] file:font-medium file:text-white dark:text-slate-300"
+                />
+                {clientLogoFile && (
+                  <p className="truncate font-mono text-[10px] text-emerald-700 dark:text-emerald-300">
+                    Selected logo: {clientLogoFile.name} (
+                    {Math.max(1, Math.round(clientLogoFile.size / 1024))} KB)
+                  </p>
+                )}
+              </div>
+              {clientLogoFile && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setClientLogoFile(null);
+                    setClientLogoPreviewUrl(null);
+                  }}
+                >
+                  Clear Logo
+                </Button>
+              )}
+            </div>
+
             <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200/80 bg-white/55 p-3 dark:border-white/10 dark:bg-slate-900/40 md:grid-cols-3">
               {DOC_TYPES.map((docType) => {
                 const picked = clientPdfFiles[docType];
@@ -920,14 +1034,16 @@ export function PlatformConsolePage() {
                         className="space-y-3 rounded-xl border border-slate-200/80 bg-white/65 p-3.5 dark:border-white/10 dark:bg-slate-900/50"
                       >
                         <div className="flex flex-wrap items-start justify-between gap-3">
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="text-sm font-semibold text-slate-900 dark:text-white">
-                                {t.name}
-                              </span>
-                              <span className="font-mono text-[11px] text-slate-500">
-                                @{t.slug}
-                              </span>
+                          <div className="flex min-w-0 items-start gap-3">
+                            <CompanyLogo src={t.logoUrl} name={t.name} size="md" />
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-sm font-semibold text-slate-900 dark:text-white">
+                                  {t.name}
+                                </span>
+                                <span className="font-mono text-[11px] text-slate-500">
+                                  @{t.slug}
+                                </span>
                               <Badge
                                 variant={
                                   t.status === 'active'
@@ -973,6 +1089,7 @@ export function PlatformConsolePage() {
                                 Suspension reason: {t.suspensionReason}
                               </p>
                             )}
+                            </div>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1.5">
@@ -1038,6 +1155,56 @@ export function PlatformConsolePage() {
                                   </option>
                                 ))}
                               </select>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Company Logo & Branded Login Portal Controls */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/70 bg-white/50 px-3 py-2 dark:border-white/10 dark:bg-slate-950/30">
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <ImageIcon className="h-3.5 w-3.5 shrink-0 text-brand-500" />
+                            <span className="font-medium text-slate-700 dark:text-slate-200">
+                              Company Logo &amp; Branded Login
+                            </span>
+                            <span className="truncate font-mono text-[10px] text-slate-500">
+                              {t.logoUrl ? 'Logo active' : 'Default TimeOS branding'} · /login?org={t.slug}
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => void handleCopyClientLoginUrl(t.slug, t.name)}
+                            >
+                              <Copy className="h-3.5 w-3.5" />
+                              Copy Login Link
+                            </Button>
+                            <label
+                              htmlFor={`logo-upload-${t.id}`}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200/90 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 dark:border-white/10 dark:bg-slate-800 dark:text-slate-200"
+                            >
+                              <Upload className="h-3 w-3" />
+                              {t.logoUrl ? 'Edit Logo' : 'Upload Logo'}
+                            </label>
+                            <input
+                              id={`logo-upload-${t.id}`}
+                              type="file"
+                              accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                              className="sr-only"
+                              onChange={(e) => void handleQuickUploadLogo(t.id, t.name, e)}
+                            />
+                            {t.logoUrl && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="ghost"
+                                disabled={busyId !== null}
+                                onClick={() => void handleDeleteClientLogo(t.id, t.name)}
+                              >
+                                <Trash2 className="h-3.5 w-3.5 text-rose-500" />
+                                Remove
+                              </Button>
                             )}
                           </div>
                         </div>

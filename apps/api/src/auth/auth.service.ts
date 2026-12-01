@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { TypedSupabaseClient } from '@timeos/database';
 import {
   ForbiddenError,
+  NotFoundError,
   OrganizationIsolationError,
   UnauthorizedError,
   ValidationError,
@@ -9,9 +10,11 @@ import {
   type BranchScopeMode,
   type MembershipStatus,
   type OrganizationMembership,
+  type PublicOrganizationBrandingDto,
   type UserProfile,
 } from '@timeos/shared';
 import { uuidSchema } from '@timeos/validation';
+import { downloadLogoFromStorageBucket } from '../common/storage/image-storage.helper';
 
 interface MembershipQueryRow {
   id: string;
@@ -25,6 +28,7 @@ interface MembershipQueryRow {
     id: string;
     name: string;
     slug: string;
+    logo_url: string | null;
     is_active: boolean;
     status: string;
   } | null;
@@ -75,7 +79,7 @@ export class AuthService {
       supabase
         .from('user_organization_memberships')
         .select(
-          'id, organization_id, role_id, employee_id, branch_scope_mode, status, is_active, organizations!inner(id, name, slug, is_active, status), roles!inner(id, code, name, hierarchy_level, role_permissions(permissions(code)))',
+          'id, organization_id, role_id, employee_id, branch_scope_mode, status, is_active, organizations!inner(id, name, slug, logo_url, is_active, status), roles!inner(id, code, name, hierarchy_level, role_permissions(permissions(code)))',
         )
         .eq('user_id', authUser.id)
         .eq('status', 'active')
@@ -141,6 +145,7 @@ export class AuthService {
         organizationId: row.organization_id,
         organizationName: row.organizations.name,
         organizationSlug: row.organizations.slug,
+        organizationLogoUrl: row.organizations.logo_url ?? null,
         roleCode: row.roles.code,
         roleName: row.roles.name,
         hierarchyLevel: row.roles.hierarchy_level,
@@ -198,6 +203,70 @@ export class AuthService {
       activeOrganizationId: activeMembership?.organizationId ?? null,
       activeMembership,
       permissions: activeMembership?.permissions ?? [],
+    };
+  }
+
+  /**
+   * Resolves public non-sensitive client branding (company name, slug, logo URL) for `/login`.
+   */
+  async getPublicBrandingBySlug(
+    adminClient: TypedSupabaseClient,
+    slug: string,
+  ): Promise<PublicOrganizationBrandingDto | null> {
+    const cleanSlug = slug.trim().toLowerCase();
+    const { data, error } = await adminClient
+      .from('organizations')
+      .select('name, slug, logo_url, status')
+      .eq('slug', cleanSlug)
+      .neq('status', 'archived')
+      .maybeSingle();
+
+    if (error) {
+      throw new ValidationError(error.message);
+    }
+    if (!data) {
+      return null;
+    }
+
+    return {
+      name: data.name,
+      slug: data.slug,
+      logoUrl: data.logo_url ?? null,
+    };
+  }
+
+  /**
+   * Streams raw logo image bytes by organization slug (used as cross-origin fallback when direct
+   * public bucket URLs are unavailable or proxied behind API).
+   */
+  async downloadPublicLogoBySlug(
+    adminClient: TypedSupabaseClient,
+    slug: string,
+  ): Promise<{ buffer: Buffer; mimeType: string }> {
+    const cleanSlug = slug.trim().toLowerCase();
+    const { data, error } = await adminClient
+      .from('organizations')
+      .select('id, logo_bucket, logo_path, logo_mime_type, status')
+      .eq('slug', cleanSlug)
+      .neq('status', 'archived')
+      .maybeSingle();
+
+    if (error) {
+      throw new ValidationError(error.message);
+    }
+    if (!data || !data.logo_bucket || !data.logo_path) {
+      throw new NotFoundError('OrganizationLogo', cleanSlug);
+    }
+
+    const buffer = await downloadLogoFromStorageBucket(adminClient, {
+      bucket: data.logo_bucket,
+      path: data.logo_path,
+      resourceId: data.id,
+    });
+
+    return {
+      buffer,
+      mimeType: data.logo_mime_type ?? 'image/png',
     };
   }
 }

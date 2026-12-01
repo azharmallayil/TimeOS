@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { imageFilePayloadSchema } from './common';
 
 export const createOrganizationSchema = z.object({
   name: z.string().min(2).max(200).trim(),
@@ -63,9 +64,23 @@ export const updateMembershipSchema = z.object({
   isActive: z.boolean().optional(),
 });
 
+export const publicBrandingQuerySchema = z.object({
+  slug: z
+    .string()
+    .min(2)
+    .max(60)
+    .trim()
+    .transform((value) => value.toLowerCase())
+    .refine((value) => /^[a-z0-9-]+$/.test(value), 'Slug must be lowercase alphanumeric and hyphens only'),
+});
+
+export const uploadOrganizationLogoSchema = imageFilePayloadSchema;
+
 export type CreateOrganizationInput = z.infer<typeof createOrganizationSchema>;
 export type UpdateOrganizationSettingsInput = z.infer<typeof updateOrganizationSettingsSchema>;
 export type SwitchOrganizationInput = z.infer<typeof switchOrganizationSchema>;
 export type CreateInvitationInput = z.infer<typeof createInvitationSchema>;
 export type AcceptInvitationInput = z.infer<typeof acceptInvitationSchema>;
 export type UpdateMembershipInput = z.infer<typeof updateMembershipSchema>;
+export type PublicBrandingQueryInput = z.infer<typeof publicBrandingQuerySchema>;
+export type UploadOrganizationLogoInput = z.infer<typeof uploadOrganizationLogoSchema>;

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { TypedSupabaseClient } from '@timeos/database';
 import type { AuthContext } from '@timeos/shared';
@@ -12,6 +12,7 @@ import {
   updateSubscriptionPlanSchema,
   updateTenantSubscriptionSchema,
   uploadClientDocumentSchema,
+  uploadOrganizationLogoSchema,
   uuidSchema,
   type ApproveOrganizationInput,
   type CreateSubscriptionPlanInput,
@@ -22,6 +23,7 @@ import {
   type UpdateSubscriptionPlanInput,
   type UpdateTenantSubscriptionInput,
   type UploadClientDocumentInput,
+  type UploadOrganizationLogoInput,
 } from '@timeos/validation';
 import type { Response } from 'express';
 import { CurrentUser } from '../auth/decorators/current-user.decorator';
@@ -123,6 +125,29 @@ export class PlatformController {
       documentId,
     );
     sendPdfResponse(res, file, download);
+  }
+
+  @Post('organizations/:organizationId/logo')
+  @ApiOperation({ summary: 'Upload or replace a client organization company logo (PNG, JPEG, WebP)' })
+  uploadClientLogo(
+    @UserSupabase() supabase: TypedSupabaseClient,
+    @CurrentUser() authContext: AuthContext,
+    @Param('organizationId') organizationId: string,
+    @Body(new ZodValidationPipe(uploadOrganizationLogoSchema)) body: UploadOrganizationLogoInput,
+  ) {
+    uuidSchema.parse(organizationId);
+    return this.platformService.uploadClientLogo(supabase, authContext, organizationId, body);
+  }
+
+  @Delete('organizations/:organizationId/logo')
+  @ApiOperation({ summary: 'Remove a client organization company logo' })
+  deleteClientLogo(
+    @UserSupabase() supabase: TypedSupabaseClient,
+    @CurrentUser() authContext: AuthContext,
+    @Param('organizationId') organizationId: string,
+  ) {
+    uuidSchema.parse(organizationId);
+    return this.platformService.deleteClientLogo(supabase, authContext, organizationId);
   }
 
   @Get('users')

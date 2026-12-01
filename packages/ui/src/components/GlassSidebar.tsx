@@ -1,4 +1,4 @@
-import { type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, Clock, X } from 'lucide-react';
 import { cn } from '../utils/cn';
 
@@ -18,6 +18,7 @@ export interface SidebarNavSection {
 export interface GlassSidebarProps {
   brandName?: string;
   brandTagline?: string;
+  brandLogoUrl?: string | null;
   sections: SidebarNavSection[];
   activePath: string;
   onNavigate: (href: string) => void;
@@ -31,6 +32,7 @@ export interface GlassSidebarProps {
 export function GlassSidebar({
   brandName = 'TimeOS',
   brandTagline = 'Workforce Cloud',
+  brandLogoUrl,
   sections,
   activePath,
   onNavigate,
@@ -40,6 +42,9 @@ export function GlassSidebar({
   onCloseMobile,
   footer,
 }: GlassSidebarProps) {
+  const [failedLogoUrl, setFailedLogoUrl] = useState<string | null>(null);
+  const showCustomLogo = Boolean(brandLogoUrl && brandLogoUrl !== failedLogoUrl);
+
   const sidebarBody = (isMobileDrawer: boolean) => {
     const isCompact = !isMobileDrawer && collapsed;
     return (
@@ -54,17 +59,28 @@ export function GlassSidebar({
             <button
               type="button"
               onClick={() => onNavigate('/dashboard')}
-              className="flex items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40 rounded-lg"
+              className="flex min-w-0 items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500/40 rounded-lg"
             >
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-brand-500 to-teal-600 text-white shadow-[0_3px_12px_rgba(16,185,129,0.28)]">
-                <Clock className="h-4.5 w-4.5" aria-hidden="true" />
-              </span>
+              {showCustomLogo ? (
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200/80 bg-white/95 p-1 shadow-sm dark:border-white/15 dark:bg-slate-900">
+                  <img
+                    src={brandLogoUrl!}
+                    alt={`${brandName} logo`}
+                    className="h-full w-full object-contain"
+                    onError={() => setFailedLogoUrl(brandLogoUrl ?? null)}
+                  />
+                </span>
+              ) : (
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-brand-500 to-teal-600 text-white shadow-[0_3px_12px_rgba(16,185,129,0.28)]">
+                  <Clock className="h-4.5 w-4.5" aria-hidden="true" />
+                </span>
+              )}
               {!isCompact && (
                 <span className="min-w-0">
-                  <span className="block text-sm font-bold tracking-tight text-slate-900 dark:text-white">
+                  <span className="block truncate text-sm font-bold tracking-tight text-slate-900 dark:text-white">
                     {brandName}
                   </span>
-                  <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                  <span className="block truncate text-[11px] text-slate-500 dark:text-slate-400">
                     {brandTagline}
                   </span>
                 </span>

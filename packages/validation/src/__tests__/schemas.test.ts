@@ -498,5 +498,26 @@ describe('@timeos/validation', () => {
         contentBase64: 'JVBERi0xLjQKJeLjz9MK',
       }).success,
     ).toBe(false);
+
+    expect(
+      mod.uploadOrganizationLogoSchema.safeParse({
+        fileName: 'company-logo.png',
+        mimeType: 'image/png',
+        contentBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      mod.uploadOrganizationLogoSchema.safeParse({
+        fileName: 'xss.svg',
+        mimeType: 'image/svg+xml',
+        contentBase64: 'PHN2ZyBvbmxvYWQ9ImFsZXJ0KDEpIi8+',
+      }).success,
+    ).toBe(false);
+
+    expect(mod.publicBrandingQuerySchema.parse({ slug: '  Acme-Logistics  ' }).slug).toBe(
+      'acme-logistics',
+    );
+    expect(mod.publicBrandingQuerySchema.safeParse({ slug: 'bad slug!' }).success).toBe(false);
   });
 });

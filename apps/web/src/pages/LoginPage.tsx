@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { ArrowRight, Clock, KeyRound, Lock, Mail, Moon, ShieldCheck, Sun } from 'lucide-react';
-import { APP_NAME, APP_VERSION } from '@timeos/shared';
+import { ArrowRight, KeyRound, Lock, Mail, Moon, RotateCcw, ShieldCheck, Sun } from 'lucide-react';
+import { APP_NAME, APP_VERSION, type PublicOrganizationBrandingDto } from '@timeos/shared';
 import {
   forgotPasswordSchema,
   loginSchema,
@@ -9,11 +9,15 @@ import {
   type LoginInput,
 } from '@timeos/validation';
 import { Badge, Button, GlassCard, Input, Label, StatusIndicator } from '@timeos/ui';
+import { CompanyLogo } from '@/components/common/CompanyLogo';
+import { timeosApi } from '@/lib/api';
 import { getSupabaseClient, isSupabaseConfigured } from '@/lib/supabase';
+import { LAST_LOGIN_ORG_SLUG_KEY } from '@/providers/AuthProvider';
 import { useAuth } from '@/providers/auth-context';
 import { useTheme } from '@/providers/theme-context';
 
 export interface LoginPageProps {
+  initialOrgSlug?: string;
   onNavigateDashboard: () => void;
   onNavigateAcceptInvite?: () => void;
 }
@@ -31,17 +35,75 @@ function formatAuthErrorMessage(err: unknown, fallback: string): string {
   return raw || fallback;
 }
 
-export function LoginPage({ onNavigateDashboard, onNavigateAcceptInvite }: LoginPageProps) {
+export function LoginPage({
+  initialOrgSlug,
+  onNavigateDashboard,
+  onNavigateAcceptInvite,
+}: LoginPageProps) {
   const { refreshAuthContext, switchOrganization } = useAuth();
   const { resolvedTheme, setTheme } = useTheme();
   const [mode, setMode] = useState<AuthMode>('signin');
   const [submitting, setSubmitting] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSuccess, setAuthSuccess] = useState<string | null>(null);
+  const [branding, setBranding] = useState<PublicOrganizationBrandingDto | null>(null);
+  const [rememberedSlug, setRememberedSlug] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return localStorage.getItem(LAST_LOGIN_ORG_SLUG_KEY);
+  });
+  const brandingReqRef = useRef(0);
 
   const loginForm = useForm<LoginInput>({
-    defaultValues: { email: '', password: '', organizationSlug: '' },
+    defaultValues: { email: '', password: '', organizationSlug: initialOrgSlug ?? '' },
   });
+
+  const watchedOrgSlug = loginForm.watch('organizationSlug') ?? '';
+
+  useEffect(() => {
+    if (initialOrgSlug) {
+      loginForm.setValue('organizationSlug', initialOrgSlug);
+    }
+  }, [initialOrgSlug, loginForm]);
+
+  const effectiveSlug = (
+    watchedOrgSlug.trim() ||
+    initialOrgSlug?.trim() ||
+    rememberedSlug?.trim() ||
+    ''
+  ).toLowerCase();
+
+  useEffect(() => {
+    if (!effectiveSlug || !/^[a-z0-9-]{2,60}$/.test(effectiveSlug)) {
+      setBranding(null);
+      return;
+    }
+
+    const seq = ++brandingReqRef.current;
+    const delayMs = watchedOrgSlug.trim() ? 220 : 0;
+    const timer = window.setTimeout(() => {
+      void timeosApi
+        .getPublicOrganizationBranding(effectiveSlug)
+        .then((res) => {
+          if (brandingReqRef.current !== seq) return;
+          setBranding(res.found && res.branding ? res.branding : null);
+        })
+        .catch(() => {
+          if (brandingReqRef.current !== seq) return;
+          setBranding(null);
+        });
+    }, delayMs);
+
+    return () => window.clearTimeout(timer);
+  }, [effectiveSlug, watchedOrgSlug]);
+
+  const handleResetBranding = () => {
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem(LAST_LOGIN_ORG_SLUG_KEY);
+    }
+    setRememberedSlug(null);
+    loginForm.setValue('organizationSlug', '');
+    setBranding(null);
+  };
 
   const forgotForm = useForm<ForgotPasswordInput>({
     defaultValues: { email: '' },
@@ -147,15 +209,20 @@ export function LoginPage({ onNavigateDashboard, onNavigateAcceptInvite }: Login
         <GlassCard padding="lg" className="flex flex-col justify-between lg:col-span-5">
           <div>
             <div className="flex items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2.5">
-                <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-brand-500 to-teal-600 text-white shadow-[0_4px_16px_rgba(16,185,129,0.26)]">
-                  <Clock className="h-5 w-5" aria-hidden="true" />
-                </span>
-                <div>
-                  <span className="block text-base font-bold tracking-tight text-slate-900 dark:text-white">
-                    {APP_NAME}
+              <div className="flex min-w-0 items-center gap-2.5">
+                <CompanyLogo
+                  src={branding?.logoUrl}
+                  name={branding?.name ?? APP_NAME}
+                  size="md"
+                  fallbackVariant="clock"
+                />
+                <div className="min-w-0">
+                  <span className="block truncate text-base font-bold tracking-tight text-slate-900 dark:text-white">
+                    {branding?.name ?? APP_NAME}
                   </span>
-                  <span className="block font-mono text-[11px] text-slate-400">v{APP_VERSION}</span>
+                  <span className="block truncate font-mono text-[11px] text-slate-400">
+                    {branding ? `Powered by ${APP_NAME} · @${branding.slug}` : `v${APP_VERSION}`}
+                  </span>
                 </div>
               </div>
 
@@ -207,13 +274,33 @@ export function LoginPage({ onNavigateDashboard, onNavigateAcceptInvite }: Login
 
         <GlassCard elevated padding="lg" className="lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
+            <div className="min-w-0">
+              {branding && (
+                <div className="mb-2 inline-flex max-w-full items-center gap-2 rounded-xl border border-slate-200/80 bg-white/75 px-2.5 py-1 text-xs dark:border-white/10 dark:bg-slate-900/75">
+                  <CompanyLogo src={branding.logoUrl} name={branding.name} size="xs" />
+                  <span className="truncate font-semibold text-slate-800 dark:text-slate-100">
+                    {branding.name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleResetBranding}
+                    aria-label="Clear workspace branding"
+                    title="Switch workspace"
+                    className="ml-1 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                  >
+                    <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                    Switch
+                  </button>
+                </div>
+              )}
               <h2 className="text-lg font-semibold text-slate-900 dark:text-white">
                 {mode === 'signin' ? 'Sign in' : 'Recover password'}
               </h2>
               <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
                 {mode === 'signin'
-                  ? 'Enter credentials provisioned by your company or TimeOS Platform Administration.'
+                  ? branding
+                    ? `Sign in to ${branding.name} using your provisioned workspace credentials.`
+                    : 'Enter credentials provisioned by your company or TimeOS Platform Administration.'
                   : 'Request a password reset email via Supabase Auth.'}
               </p>
             </div>

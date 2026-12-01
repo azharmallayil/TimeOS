@@ -28,6 +28,20 @@ export const pdfFilePayloadSchema = z.object({
   contentBase64: z.string().min(12).max(7_500_000),
 });
 
+export const IMAGE_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+
+export const imageFilePayloadSchema = z.object({
+  fileName: z
+    .string()
+    .min(3)
+    .max(255)
+    .trim()
+    .regex(/\.(png|jpe?g|webp)$/i, 'Logo filename must end with .png, .jpg, .jpeg, or .webp'),
+  mimeType: z.enum(IMAGE_MIME_TYPES),
+  contentBase64: z.string().min(16).max(3_200_000),
+});
+
 export type PaginationInput = z.infer<typeof paginationSchema>;
 export type DateRangeInput = z.infer<typeof dateRangeSchema>;
 export type PdfFilePayloadInput = z.infer<typeof pdfFilePayloadSchema>;
+export type ImageFilePayloadInput = z.infer<typeof imageFilePayloadSchema>;

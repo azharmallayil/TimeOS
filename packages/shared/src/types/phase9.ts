@@ -95,10 +95,27 @@ export interface TenantSubscriptionOverviewDto {
   enabledModules: Required<OrganizationFeatures>;
 }
 
+export interface PublicOrganizationBrandingDto {
+  name: string;
+  slug: string;
+  logoUrl: string | null;
+}
+
+export interface OrganizationLogoUpdateResultDto {
+  organizationId: string;
+  name: string;
+  slug: string;
+  logoUrl: string | null;
+  logoMimeType: 'image/png' | 'image/jpeg' | 'image/webp' | null;
+  logoUpdatedAt: Date;
+}
+
 export interface PlatformTenantSummaryDto {
   id: string;
   name: string;
   slug: string;
+  logoUrl?: string | null;
+  logoUpdatedAt?: Date | null;
   status: OrganizationLifecycleStatus;
   isActive: boolean;
   contactEmail: string | null;

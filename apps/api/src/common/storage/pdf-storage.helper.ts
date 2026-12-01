@@ -1,6 +1,10 @@
 import type { TypedSupabaseClient } from '@timeos/database';
 import { NotFoundError, ValidationError } from '@timeos/shared';
 import type { Response } from 'express';
+import {
+  downloadObjectFromStorageBucket,
+  removeObjectFromStorageBucket,
+} from './storage-bucket.helper';
 
 /** Maximum raw PDF payload size accepted by private compliance/document buckets (10 MiB). */
 export const MAX_STORED_PDF_BYTES = 10 * 1024 * 1024;
@@ -89,24 +93,14 @@ export async function downloadPdfFromStorageBucket(
     resourceId: string;
   },
 ): Promise<Buffer> {
-  if (!client.storage || typeof client.storage.from !== 'function') {
-    throw new ValidationError('Supabase Storage client is unavailable in this environment');
+  try {
+    return await downloadObjectFromStorageBucket(client, params);
+  } catch (err) {
+    if (err instanceof NotFoundError) {
+      throw err;
+    }
+    throw err;
   }
-
-  const { data: fileBlob, error: downloadErr } = await client.storage
-    .from(params.bucket)
-    .download(params.path);
-  if (downloadErr || !fileBlob) {
-    throw new NotFoundError(params.resourceName, params.resourceId);
-  }
-
-  if (Buffer.isBuffer(fileBlob)) {
-    return fileBlob;
-  }
-  if (fileBlob instanceof Uint8Array) {
-    return Buffer.from(fileBlob);
-  }
-  return Buffer.from(await (fileBlob as Blob).arrayBuffer());
 }
 
 /**
@@ -117,14 +111,7 @@ export async function removePdfFromStorageBucket(
   bucket: string,
   path: string | null | undefined,
 ): Promise<void> {
-  if (!path || !client.storage || typeof client.storage.from !== 'function') {
-    return;
-  }
-  try {
-    await client.storage.from(bucket).remove([path]);
-  } catch {
-    // Best-effort cleanup only
-  }
+  await removeObjectFromStorageBucket(client, bucket, path);
 }
 
 /**
@@ -136,7 +123,7 @@ export function sendPdfResponse(
   downloadFlag?: string,
 ): void {
   const disposition = downloadFlag === '1' || downloadFlag === 'true' ? 'attachment' : 'inline';
-  const safeName = file.fileName.replace(/["\\r\\n]/g, '_');
+  const safeName = file.fileName.replace(/["\r\n]/g, '_');
   res.setHeader('Content-Type', file.mimeType ?? 'application/pdf');
   res.setHeader('Content-Disposition', `${disposition}; filename="${safeName}"`);
   res.setHeader('X-Content-Type-Options', 'nosniff');
